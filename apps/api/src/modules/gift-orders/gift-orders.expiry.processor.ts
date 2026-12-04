@@ -91,7 +91,7 @@ export class GiftOrdersExpiryProcessor {
       event.giftOrderId = gift.id;
       event.eventType = 'gift_expired';
       event.actorType = 'system';
-      event.actorId = '';
+      event.actorId = null;
       event.payload = { refundRequestStatus: GiftRefundRequestStatus.PENDING };
       await queryRunner.manager.save(event);
 
@@ -99,7 +99,7 @@ export class GiftOrdersExpiryProcessor {
       refundEvent.giftOrderId = gift.id;
       refundEvent.eventType = 'gift_refund_requested';
       refundEvent.actorType = 'system';
-      refundEvent.actorId = '';
+      refundEvent.actorId = null;
       refundEvent.payload = {
         paymentId: payment.id,
         reason: 'Gift claim window expired',

@@ -1131,6 +1131,15 @@ export class GiftOrdersService {
         message: 'Payment has not been completed for this gift',
       });
     }
+    if (
+      gift.giftStatus === GiftStatus.EXPIRED ||
+      (gift.claimTokenExpiresAt && new Date() > gift.claimTokenExpiresAt)
+    ) {
+      throw new BadRequestException({
+        code: 'GIFT_EXPIRED',
+        message: 'Gift claim window has expired',
+      });
+    }
 
     return this.dispatchGiftInvite(gift.id, 'manual_resend', userId);
   }

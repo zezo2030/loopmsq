@@ -12,14 +12,6 @@ export class AppController {
     private readonly configService: ConfigService,
   ) {}
 
-  private getAppBaseUrl(): string {
-    return (
-      this.configService.get<string>('GIFT_APP_BASE_URL') ||
-      this.configService.get<string>('APP_BASE_URL') ||
-      'https://kinetic-app-sa.org'
-    ).replace(/\/+$/, '');
-  }
-
   private getAndroidPackageName(): string {
     return (
       this.configService.get<string>('ANDROID_APP_PACKAGE') ||
@@ -117,7 +109,6 @@ export class AppController {
     @Res() res: Response,
   ) {
     const safeToken = encodeURIComponent(token || '');
-    const universalUrl = `${this.getAppBaseUrl()}/gift/claim?token=${safeToken}`;
     const schemeUrl = `loopmsq://gift/claim?token=${safeToken}`;
     const androidIntentUrl = this.buildAndroidGiftIntentUrl(safeToken);
     const androidStoreUrl = this.getAndroidStoreUrl();
@@ -207,12 +198,12 @@ export class AppController {
         const isIOS = /iPhone|iPad|iPod/i.test(userAgent);
         const isInApp = /(FBAN|FBAV|Instagram|WhatsApp|Line|Twitter|MicroMessenger)/i.test(userAgent);
         const schemeUrl = '${schemeUrl}';
-        const universalUrl = '${universalUrl}';
         const androidIntentUrl = '${androidIntentUrl}';
         const androidStoreUrl = '${androidStoreUrl}';
         const iosStoreUrl = '${iosStoreUrl}';
         const storeUrl = isIOS ? iosStoreUrl : androidStoreUrl;
-        const launchUrl = isAndroid ? androidIntentUrl : (isIOS ? universalUrl : schemeUrl);
+        // iOS ignores a universal link to the page's own domain (it just reloads), so use the app scheme.
+        const launchUrl = isAndroid ? androidIntentUrl : schemeUrl;
 
         const openAppButton = document.getElementById('openAppButton');
         const storeLink = document.getElementById('storeLink');
