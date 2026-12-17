@@ -344,12 +344,17 @@ export class OperationsReportService {
     const q = sql();
     const rw = [
       ...q.period('r."createdAt"', f),
-      ...q.paidWith(
-        `p.id::text = r.reference OR p."offerBookingId" = ob.id
-          OR p."subscriptionPurchaseId" = sp.id OR p."eventRequestId" = er.id
-          OR p."tripRequestId" = tr.id OR p."giftOrderId" = g.id OR p."bookingId" = b.id`,
-        f,
-      ),
+      // A reference is the payment's or its order's id. Collect them in one pass:
+      // an OR over the joined orders would rescan payments for every redemption.
+      ...(f.method
+        ? [
+            `r.reference IN (
+               SELECT unnest(ARRAY[p.id, p."offerBookingId", p."subscriptionPurchaseId",
+                 p."eventRequestId", p."tripRequestId", p."giftOrderId", p."bookingId"])::text
+               FROM payments p WHERE p.status::text = ANY(${q.add(PAID_STATUSES)})
+                 AND ${all(q.channel(PAYMENT_CHANNEL_SQL, f))})`,
+          ]
+        : []),
     ];
     const branch = f.branchId ? q.add(f.branchId) : null;
     const kind = f.kind ? q.add(f.kind) : null;
