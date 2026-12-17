@@ -97,6 +97,18 @@ describe('HomeAdminService.createOffer', () => {
     expect(notifications.notify).toHaveBeenCalledTimes(1);
   });
 
+  it('treats branchIds: null as absent, like the DTOs do', async () => {
+    const { service } = setup();
+
+    const res = await service.createOffer({
+      ...body,
+      branchId: A,
+      branchIds: null as unknown as string[],
+    });
+
+    expect(res).toMatchObject({ branchId: A, id: 'offer-1' });
+  });
+
   it('rejects a request with no branch with 400', async () => {
     const { service } = setup();
 

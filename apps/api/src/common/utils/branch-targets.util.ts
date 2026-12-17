@@ -9,7 +9,7 @@ export function resolveBranchTargets(dto: {
   branchId?: string | null;
   branchIds?: unknown;
 }): string[] {
-  if (dto.branchIds !== undefined) {
+  if (dto.branchIds != null) {
     const ids = dto.branchIds;
     if (
       !Array.isArray(ids) ||
