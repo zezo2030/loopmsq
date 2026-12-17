@@ -89,7 +89,7 @@ export default function OfferProducts() {
   const selectedBranchIds: string[] = Form.useWatch('branchIds', form) || []
   const watchedBranchId = Form.useWatch('branchId', form)
   // Several branches: only global add-ons can be valid in every copy
-  const multiBranch = selectedBranchIds.length > 1
+  const multiBranch = !editing && selectedBranchIds.length > 1
   const selectedBranchId = (selectedBranchIds.length === 1 ? selectedBranchIds[0] : watchedBranchId) || enforcedBranchId || branchFilter
   const { data: branchAddons } = useQuery<any[]>({
     queryKey: ['branch-addons-for-offers', selectedBranchId],

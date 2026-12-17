@@ -18,7 +18,7 @@ export default function BranchTargetsField({ branches, label, placeholder }: Bra
   const allActive = activeIds.length > 0 && selected.length === activeIds.length && activeIds.every((id) => selected.includes(id))
 
   return (
-    <Form.Item label={label} required>
+    <Form.Item label={label} htmlFor="branchIds" required>
       <Form.Item name="branchIds" noStyle rules={[{ required: true, message: placeholder }]}>
         <Select
           mode="multiple"
