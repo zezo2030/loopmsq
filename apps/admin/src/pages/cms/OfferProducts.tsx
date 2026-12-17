@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Button, DatePicker, Form, Input, InputNumber, Modal, Select, Switch, Table, Tag, message, Upload, Image, Space } from 'antd'
+import { Button, DatePicker, Form, Input, InputNumber, Modal, Select, Switch, Table, Tabs, Tag, message, Upload, Image, Space } from 'antd'
 import { UploadOutlined } from '@ant-design/icons'
 import { resolveFileUrlWithBust } from '../../shared/url'
 import { useState, useMemo } from 'react'
@@ -8,6 +8,7 @@ import dayjs from 'dayjs'
 import { useLocation } from 'react-router-dom'
 import { useAuth } from '../../shared/auth'
 import { useTranslation } from 'react-i18next'
+import { formatDateTimeAr } from '../../utils/formatDateTimeDisplay'
 
 type OfferProduct = {
   id: string
@@ -58,11 +59,12 @@ export default function OfferProducts() {
   const [branchFilter, setBranchFilter] = useState<string | undefined>(enforcedBranchId)
   const [categoryFilter, setCategoryFilter] = useState<string | undefined>(undefined)
   const [activeFilter, setActiveFilter] = useState<boolean | undefined>(undefined)
+  const [statusTab, setStatusTab] = useState<'active' | 'expired'>('active')
 
   const { data, isLoading } = useQuery({
-    queryKey: ['offer-products', branchFilter, categoryFilter, activeFilter],
+    queryKey: ['offer-products', statusTab, branchFilter, categoryFilter, activeFilter],
     queryFn: () => {
-      let url = '/admin/offer-products?'
+      let url = `/admin/offer-products?status=${statusTab}&`
       if (branchFilter || enforcedBranchId) url += `branchId=${branchFilter || enforcedBranchId}&`
       if (categoryFilter) url += `category=${categoryFilter}&`
       if (activeFilter !== undefined) url += `isActive=${activeFilter}&`
@@ -202,7 +204,7 @@ export default function OfferProducts() {
     },
     {
       title: t('offerProducts.schedule'),
-      render: (_: any, r: OfferProduct) => `${r.startsAt ? dayjs(r.startsAt).format('YYYY-MM-DD') : '-'} → ${r.endsAt ? dayjs(r.endsAt).format('YYYY-MM-DD') : '-'}`,
+      render: (_: any, r: OfferProduct) => `${formatDateTimeAr(r.startsAt)} → ${formatDateTimeAr(r.endsAt)}`,
     },
     {
       title: t('offerProducts.actions'),
@@ -282,6 +284,14 @@ export default function OfferProducts() {
           {t('offerProducts.new_offer')}
         </Button>
       </div>
+      <Tabs
+        activeKey={statusTab}
+        onChange={(k) => setStatusTab(k as 'active' | 'expired')}
+        items={[
+          { key: 'active', label: t('offers.tab_active') },
+          { key: 'expired', label: t('offers.tab_expired') },
+        ]}
+      />
       <Table rowKey="id" loading={isLoading} dataSource={data?.offers || []} columns={columns as any} pagination={{ defaultPageSize: 10, showSizeChanger: true }} />
 
       <Modal

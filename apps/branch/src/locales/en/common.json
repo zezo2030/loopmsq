@@ -329,6 +329,8 @@
   "offers.discount_type": "Discount Type",
   "offers.discount_value": "Discount Value",
   "offers.schedule": "Schedule",
+  "offers.tab_active": "Active",
+  "offers.tab_expired": "Expired",
   "offers.active": "Active",
   "offers.auto_linked": "Auto-linked",
   "offers.all_halls": "All Halls",

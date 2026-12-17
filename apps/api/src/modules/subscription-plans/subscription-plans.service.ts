@@ -183,6 +183,7 @@ export class SubscriptionPlansService {
   async findAll(params: {
     branchId?: string;
     isActive?: boolean;
+    status?: 'active' | 'expired';
     page?: number;
     limit?: number;
   }): Promise<{
@@ -191,8 +192,14 @@ export class SubscriptionPlansService {
     page: number;
     limit: number;
   }> {
-    const { branchId, isActive, page = 1, limit = 20 } = params;
+    const { branchId, isActive, status, page = 1, limit = 20 } = params;
     const qb = this.repo.createQueryBuilder('plan');
+
+    // Same rule as the public list: still running while endsAt >= now.
+    if (status === 'active')
+      qb.andWhere('(plan.endsAt IS NULL OR plan.endsAt >= :now)', { now: new Date() });
+    if (status === 'expired')
+      qb.andWhere('plan.endsAt < :now', { now: new Date() });
 
     if (branchId) qb.andWhere('plan.branchId = :branchId', { branchId });
     if (isActive !== undefined)

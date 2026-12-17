@@ -51,6 +51,7 @@ export class OfferProductsController {
     @Query('branchId') branchId?: string,
     @Query('category') category?: OfferCategory,
     @Query('isActive') isActive?: string,
+    @Query('status') status?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
@@ -58,6 +59,7 @@ export class OfferProductsController {
       branchId,
       offerCategory: category,
       isActive: isActive !== undefined ? isActive === 'true' : undefined,
+      status: status === 'active' || status === 'expired' ? status : undefined,
       page: page ? parseInt(page, 10) : 1,
       limit: limit ? parseInt(limit, 10) : 20,
     });

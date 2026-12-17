@@ -9,6 +9,7 @@ import {
   Select,
   Switch,
   Table,
+  Tabs,
   message,
   Space,
   Upload,
@@ -21,6 +22,7 @@ import dayjs from 'dayjs'
 import { useLocation } from 'react-router-dom'
 import { useAuth } from '../../shared/auth'
 import { useTranslation } from 'react-i18next'
+import { formatDateTimeAr } from '../../utils/formatDateTimeDisplay'
 import { UploadOutlined } from '@ant-design/icons'
 import type { UploadProps } from 'antd'
 
@@ -81,11 +83,12 @@ export default function SubscriptionPlans() {
   const enforcedBranchId = isBranchMode ? (me?.branchId || undefined) : undefined
   const [branchFilter, setBranchFilter] = useState<string | undefined>(enforcedBranchId)
   const [activeFilter, setActiveFilter] = useState<boolean | undefined>(undefined)
+  const [statusTab, setStatusTab] = useState<'active' | 'expired'>('active')
 
   const { data, isLoading } = useQuery({
-    queryKey: ['subscription-plans', branchFilter, activeFilter],
+    queryKey: ['subscription-plans', statusTab, branchFilter, activeFilter],
     queryFn: () => {
-      let url = '/admin/subscription-plans?'
+      let url = `/admin/subscription-plans?status=${statusTab}&`
       if (branchFilter || enforcedBranchId) url += `branchId=${branchFilter || enforcedBranchId}&`
       if (activeFilter !== undefined) url += `isActive=${activeFilter}&`
       return apiGet<{ plans: SubscriptionPlan[]; total: number; page: number; limit: number }>(url)
@@ -121,7 +124,7 @@ export default function SubscriptionPlans() {
         form.setFieldsValue({ imageUrl: url })
         setEditing((prev) => (prev ? { ...prev, imageUrl: url ?? prev.imageUrl } : prev))
       } else {
-        const res = await apiPost<{ imageUrl: string }>('/admin/offers/upload', formData)
+        const res = await apiPost<{ imageUrl: string }>('/admin/subscription-plans/upload', formData)
         form.setFieldsValue({ imageUrl: res.imageUrl })
       }
       message.success(t('subscriptionPlans.image_uploaded') || 'Image uploaded successfully')
@@ -277,10 +280,7 @@ export default function SubscriptionPlans() {
     },
     {
       title: t('subscriptionPlans.schedule'),
-      render: (_: any, r: SubscriptionPlan) =>
-        `${r.startsAt ? dayjs(r.startsAt).format('YYYY-MM-DD') : '-'} → ${
-          r.endsAt ? dayjs(r.endsAt).format('YYYY-MM-DD') : '-'
-        }`,
+      render: (_: any, r: SubscriptionPlan) => `${formatDateTimeAr(r.startsAt)} → ${formatDateTimeAr(r.endsAt)}`,
     },
     {
       title: t('subscriptionPlans.actions'),
@@ -353,6 +353,14 @@ export default function SubscriptionPlans() {
           {t('subscriptionPlans.new_plan')}
         </Button>
       </div>
+      <Tabs
+        activeKey={statusTab}
+        onChange={(k) => setStatusTab(k as 'active' | 'expired')}
+        items={[
+          { key: 'active', label: t('offers.tab_active') },
+          { key: 'expired', label: t('offers.tab_expired') },
+        ]}
+      />
       <Table
         rowKey="id"
         loading={isLoading}

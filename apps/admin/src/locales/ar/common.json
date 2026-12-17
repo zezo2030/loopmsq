@@ -816,6 +816,8 @@
   "offers.percentage": "نسبة",
   "offers.removed": "تم حذف العرض بنجاح",
   "offers.schedule": "الجدول الزمني",
+  "offers.tab_active": "النشطة",
+  "offers.tab_expired": "المنتهية",
   "offers.select_branch": "اختر الفرع",
   "offers.title": "العنوان",
   "offers.type": "النوع",

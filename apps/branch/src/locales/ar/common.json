@@ -329,6 +329,8 @@
   "offers.discount_type": "نوع الخصم",
   "offers.discount_value": "قيمة الخصم",
   "offers.schedule": "الجدول الزمني",
+  "offers.tab_active": "النشطة",
+  "offers.tab_expired": "المنتهية",
   "offers.active": "نشط",
   "offers.auto_linked": "مرتبط تلقائياً",
   "offers.all_halls": "جميع القاعات",

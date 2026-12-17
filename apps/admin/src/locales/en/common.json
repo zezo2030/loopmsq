@@ -817,6 +817,8 @@
   "offers.percentage": "Offers Percentage",
   "offers.removed": "Offers Removed",
   "offers.schedule": "Offers Schedule",
+  "offers.tab_active": "Active",
+  "offers.tab_expired": "Expired",
   "offers.select_branch": "Offers Select Branch",
   "offers.title": "Offers Title",
   "offers.type": "Offers Type",

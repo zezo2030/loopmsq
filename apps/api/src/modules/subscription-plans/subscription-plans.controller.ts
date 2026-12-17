@@ -29,6 +29,33 @@ import { CreateSubscriptionPlanDto } from './dto/create-subscription-plan.dto';
 import { UpdateSubscriptionPlanDto } from './dto/update-subscription-plan.dto';
 import { AdminGuard } from '../../common/guards/admin.guard';
 
+const planImageStorage = diskStorage({
+  destination: (req, file, cb) => {
+    const uploadsRootCandidates = [
+      process.env.UPLOAD_DEST,
+      join(__dirname, '..', '..', '..', 'uploads'),
+      join(__dirname, '..', 'uploads'),
+    ].filter(Boolean) as string[];
+    const uploadsRoot =
+      uploadsRootCandidates.find((p) => {
+        try {
+          return !!p && existsSync(p);
+        } catch {
+          return false;
+        }
+      }) || uploadsRootCandidates[0];
+    const target = join(uploadsRoot, 'subscription-plans');
+    try {
+      mkdirSync(target, { recursive: true });
+    } catch {}
+    cb(null, target);
+  },
+  filename: (req, file, cb) => {
+    const unique = Date.now() + '-' + Math.round(Math.random() * 1e9);
+    cb(null, `cover-${unique}${extname(file.originalname)}`);
+  },
+});
+
 @ApiTags('subscription-plans')
 @Controller()
 @UseGuards(AuthGuard('jwt'))
@@ -56,12 +83,14 @@ export class SubscriptionPlansController {
   async getAdminSubscriptionPlans(
     @Query('branchId') branchId?: string,
     @Query('isActive') isActive?: string,
+    @Query('status') status?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
     const result = await this.service.findAll({
       branchId,
       isActive: isActive !== undefined ? isActive === 'true' : undefined,
+      status: status === 'active' || status === 'expired' ? status : undefined,
       page: page ? parseInt(page, 10) : 1,
       limit: limit ? parseInt(limit, 10) : 20,
     });
@@ -114,6 +143,15 @@ export class SubscriptionPlansController {
     };
   }
 
+  @Post('admin/subscription-plans/upload')
+  @UseGuards(AdminGuard)
+  @ApiOperation({ summary: 'Upload an image for a plan not saved yet' })
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(FileInterceptor('file', { storage: planImageStorage }))
+  uploadPlanImage(@UploadedFile() file: Express.Multer.File) {
+    return { imageUrl: `/uploads/subscription-plans/${file.filename}` };
+  }
+
   @Post('admin/subscription-plans/:id/upload-cover')
   @UseGuards(AdminGuard)
   @ApiOperation({ summary: 'Upload subscription plan cover image' })
@@ -125,36 +163,7 @@ export class SubscriptionPlansController {
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'Plan not found' })
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: diskStorage({
-        destination: (req, file, cb) => {
-          const uploadsRootCandidates = [
-            process.env.UPLOAD_DEST,
-            join(__dirname, '..', '..', '..', 'uploads'),
-            join(__dirname, '..', 'uploads'),
-          ].filter(Boolean) as string[];
-          const uploadsRoot =
-            uploadsRootCandidates.find((p) => {
-              try {
-                return !!p && existsSync(p);
-              } catch {
-                return false;
-              }
-            }) || uploadsRootCandidates[0];
-          const target = join(uploadsRoot, 'subscription-plans');
-          try {
-            mkdirSync(target, { recursive: true });
-          } catch {}
-          cb(null, target);
-        },
-        filename: (req, file, cb) => {
-          const unique = Date.now() + '-' + Math.round(Math.random() * 1e9);
-          cb(null, `cover-${unique}${extname(file.originalname)}`);
-        },
-      }),
-    }),
-  )
+  @UseInterceptors(FileInterceptor('file', { storage: planImageStorage }))
   async uploadCoverImage(
     @Param('id', ParseUUIDPipe) id: string,
     @UploadedFile() file: Express.Multer.File,

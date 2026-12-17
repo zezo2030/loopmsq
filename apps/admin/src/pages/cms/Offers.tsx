@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Button, DatePicker, Form, Input, InputNumber, Modal, Select, Switch, Table, message, Upload, Image, Space } from 'antd'
+import { Button, DatePicker, Form, Input, InputNumber, Modal, Select, Switch, Table, Tabs, message, Upload, Image, Space } from 'antd'
 import { UploadOutlined } from '@ant-design/icons'
 import { resolveFileUrlWithBust } from '../../shared/url'
 import { useState, useEffect, useMemo } from 'react'
@@ -8,6 +8,7 @@ import dayjs from 'dayjs'
 import { useLocation } from 'react-router-dom'
 import { useAuth } from '../../shared/auth'
 import { useTranslation } from 'react-i18next'
+import { formatDateTimeAr } from '../../utils/formatDateTimeDisplay'
 
 type Offer = {
   id: string
@@ -36,6 +37,9 @@ export default function Offers() {
     queryKey: ['offers', branchFilter, isBranchMode],
     queryFn: () => apiGet(`/admin/offers${(branchFilter || enforcedBranchId) ? `?branchId=${branchFilter || enforcedBranchId}` : ''}`)
   })
+  const [statusTab, setStatusTab] = useState<'active' | 'expired'>('active')
+  // Expired = endsAt in the past; no endsAt means it never expires.
+  const visible = (data || []).filter((o) => (!!o.endsAt && new Date(o.endsAt) < new Date()) === (statusTab === 'expired'))
   const { data: branches } = useQuery<any[]>({ queryKey: ['branches:min'], queryFn: async () => {
     const res = await apiGet<any>('/content/branches?includeInactive=true')
     return Array.isArray(res) ? res : (res.items || res.branches || [])
@@ -99,7 +103,7 @@ export default function Offers() {
         onChange={(checked) => toggleActiveMutation.mutate({ id: r.id, isActive: checked })}
       />
     ) },
-    { title: t('offers.schedule'), render: (_: any, r: Offer) => `${r.startsAt ?? '-'} → ${r.endsAt ?? '-'}` },
+    { title: t('offers.schedule'), render: (_: any, r: Offer) => `${formatDateTimeAr(r.startsAt)} → ${formatDateTimeAr(r.endsAt)}` },
     { title: t('offers.actions'), render: (_: any, r: Offer) => (
       <span style={{ display: 'flex', gap: 8 }}>
         <Button size="small" onClick={() => { setEditing(r); form.setFieldsValue({
@@ -135,7 +139,15 @@ export default function Offers() {
           setOpen(true);
         }}>{t('offers.new_offer')}</Button>
       </div>
-      <Table rowKey="id" loading={isLoading} dataSource={data || []} columns={columns as any} pagination={{ defaultPageSize: 10, showSizeChanger: true }} />
+      <Tabs
+        activeKey={statusTab}
+        onChange={(k) => setStatusTab(k as 'active' | 'expired')}
+        items={[
+          { key: 'active', label: t('offers.tab_active') },
+          { key: 'expired', label: t('offers.tab_expired') },
+        ]}
+      />
+      <Table rowKey="id" loading={isLoading} dataSource={visible} columns={columns as any} pagination={{ defaultPageSize: 10, showSizeChanger: true }} />
 
       <Modal
         title={editing ? t('offers.edit_offer') : t('offers.create_offer')}

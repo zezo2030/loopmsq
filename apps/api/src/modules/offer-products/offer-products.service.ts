@@ -228,6 +228,7 @@ export class OfferProductsService {
     branchId?: string;
     offerCategory?: OfferCategory;
     isActive?: boolean;
+    status?: 'active' | 'expired';
     page?: number;
     limit?: number;
   }): Promise<{
@@ -236,8 +237,14 @@ export class OfferProductsService {
     page: number;
     limit: number;
   }> {
-    const { branchId, offerCategory, isActive, page = 1, limit = 20 } = params;
+    const { branchId, offerCategory, isActive, status, page = 1, limit = 20 } = params;
     const qb = this.repo.createQueryBuilder('offer');
+
+    // Same rule as the public list: still running while endsAt >= now.
+    if (status === 'active')
+      qb.andWhere('(offer.endsAt IS NULL OR offer.endsAt >= :now)', { now: new Date() });
+    if (status === 'expired')
+      qb.andWhere('offer.endsAt < :now', { now: new Date() });
 
     if (branchId) qb.andWhere('offer.branchId = :branchId', { branchId });
     if (offerCategory)
