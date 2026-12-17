@@ -17,6 +17,7 @@ import { HomeAdminService } from './home-admin.service';
 import { Roles, UserRole } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { User } from '../../database/entities/user.entity';
+import { Offer } from '../../database/entities/offer.entity';
 import { AuthGuard } from '@nestjs/passport';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -47,12 +48,20 @@ export class OfferAdminController {
   @UseGuards(AuthGuard('jwt'), RolesGuard)
   @Roles(UserRole.ADMIN, UserRole.BRANCH_MANAGER)
   @ApiBearerAuth()
-  create(@Body() body: any, @CurrentUser() me: User) {
+  create(
+    @Body() body: Partial<Offer> & { branchIds?: string[] },
+    @CurrentUser() me: User,
+  ) {
     if (me?.roles?.includes(UserRole.BRANCH_MANAGER)) {
       if (!me.branchId) throw new ForbiddenException('No branch assigned');
-      if (body.branchId && body.branchId !== me.branchId) {
+      if (
+        (body.branchId && body.branchId !== me.branchId) ||
+        (Array.isArray(body.branchIds) &&
+          body.branchIds.some((id) => id !== me.branchId))
+      ) {
         throw new ForbiddenException('Not allowed for other branches');
       }
+      delete body.branchIds;
       body.branchId = me.branchId;
     }
     return this.svc.createOffer(body);
