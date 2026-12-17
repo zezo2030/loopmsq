@@ -1,8 +1,8 @@
 # Demo (staging) copy of production at demo.kinetic-app-sa.org.
 # Runs beside production on the same server: own database, Redis, network and ports.
 # Settings come from .env in the demo folder (see docs/demo-environment.md).
-# It holds a copy of real customers. ZATCA, SMS and email are off; WhatsApp stays on,
-# limited to WHATSAPP_ALLOWED_PHONES when set; push tokens are wiped on copy.
+# Same data and live keys as production (payments, WhatsApp, SMS, email, push, Cloudinary):
+# it reaches real customers and real money. Only ZATCA is off.
 name: loopmsq-demo
 
 services:
@@ -44,18 +44,8 @@ services:
       UPLOAD_DEST: /app/uploads
       JWT_EXPIRES_IN: 30d
       JWT_REFRESH_EXPIRES_IN: 3650d
-      # Never on the demo: real tax invoices, SMS and email to customers.
+      # The only difference: no tax invoices are sent to ZATCA from the demo.
       ZATCA_ENABLED: "false"
-      DREAMS_API_URL: ""
-      DREAMS_USER: ""
-      DREAMS_SECRET_KEY: ""
-      SMTP_HOST: ""
-      SMTP_USER: ""
-      SMTP_PASS: ""
-      # Cloudinary is shared with production: deleting media here would delete it there.
-      CLOUDINARY_CLOUD_NAME: ""
-      CLOUDINARY_API_KEY: ""
-      CLOUDINARY_API_SECRET: ""
     ports:
       - "127.0.0.1:3100:3000"
     depends_on:

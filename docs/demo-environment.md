@@ -13,29 +13,27 @@ before they reach customers. It runs on the production server beside it, in
 
 ## What differs from production
 
-| | Demo |
-| --- | --- |
-| Data | Copy of the production database and uploads at copy time |
-| ZATCA | Off |
-| SMS, email | Off (OTP codes appear in the API log) |
-| WhatsApp | On. `WHATSAPP_ALLOWED_PHONES` (comma separated) limits it to test numbers |
-| Push | On, but device tokens are wiped on copy: only phones that sign in to the demo app get them |
-| Payments | Moyasar keys from the demo `.env` (use test keys) |
-| Cloudinary | Off: it is shared with production |
-| Login tokens | Own JWT secrets: production sessions do not work on the demo |
+Only ZATCA is off. Everything else uses production's live keys and a copy of
+its data: payments charge real cards, and WhatsApp, SMS, email and push reach
+real customers. Scheduled jobs (gift expiry, subscription activation) run on
+both servers, so customers can get the same notice twice.
 
-The demo `.env` reuses production's `ENCRYPTION_KEY`, so the copied phones and
-passwords stay readable.
+- A refund from the demo dashboard refunds a real payment with Moyasar, while
+  production still shows it as paid.
+- A sale on the demo is real money with no ZATCA invoice and does not appear
+  in production reports.
+- Deleting a video or image on the demo deletes it from Cloudinary for production too.
+- `WHATSAPP_ALLOWED_PHONES` (comma separated) can limit WhatsApp to test numbers.
+- Login tokens use their own JWT secrets: production sessions do not work on the demo.
 
 ## App built for the demo
 
 ```text
 flutter build apk --release \
-  --dart-define=API_HOST=https://demo.kinetic-app-sa.org \
-  --dart-define=MOYASAR_PUBLISHABLE_KEY=<pk_test_...>
+  --dart-define=API_HOST=https://demo.kinetic-app-sa.org
 ```
 
 ## Refresh the demo data from production
 
 On the server, `scripts/demo-refresh-data.sh` copies the production database,
-uploads and app settings again, then wipes push tokens. It replaces all demo data.
+uploads and app settings again. It replaces all demo data.
