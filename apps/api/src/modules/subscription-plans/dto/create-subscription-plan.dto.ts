@@ -9,6 +9,9 @@ import {
   IsBoolean,
   MaxLength,
   Min,
+  IsArray,
+  ArrayNotEmpty,
+  ValidateIf,
 } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import {
@@ -17,9 +20,25 @@ import {
 } from '../../../database/entities/subscription-plan.entity';
 
 export class CreateSubscriptionPlanDto {
-  @ApiProperty({ description: 'Branch ID', example: 'branch-uuid' })
+  @ApiProperty({
+    description: 'Branch ID (ignored when branchIds is given)',
+    example: 'branch-uuid',
+    required: false,
+  })
+  @ValidateIf((o: CreateSubscriptionPlanDto) => o.branchIds == null)
   @IsUUID()
-  branchId: string;
+  branchId?: string;
+
+  @ApiProperty({
+    description: 'Create one independent copy per branch',
+    type: [String],
+    required: false,
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsUUID('all', { each: true })
+  branchIds?: string[];
 
   @ApiProperty({ description: 'Plan title', example: 'Monthly Pass' })
   @IsString()

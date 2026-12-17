@@ -13,6 +13,7 @@ import {
 import { CreateSubscriptionPlanDto } from './dto/create-subscription-plan.dto';
 import { UpdateSubscriptionPlanDto } from './dto/update-subscription-plan.dto';
 import { AdminNotificationsService } from '../admin-notifications/admin-notifications.service';
+import { resolveBranchTargets } from '../../common/utils/branch-targets.util';
 
 @Injectable()
 export class SubscriptionPlansService {
@@ -134,23 +135,41 @@ export class SubscriptionPlansService {
     }
   }
 
-  async create(dto: CreateSubscriptionPlanDto): Promise<SubscriptionPlan> {
+  async create(
+    dto: CreateSubscriptionPlanDto,
+  ): Promise<SubscriptionPlan | SubscriptionPlan[]> {
     this.validatePlan(dto);
-    const plan = this.repo.create(
-      this.normalizePlanInput(dto) as Partial<SubscriptionPlan>,
-    );
-    const saved = await this.repo.save(plan);
-    await this.adminNotifications.notify({
-      type: 'SUBSCRIPTION_PLAN_CREATED',
-      severity: 'success',
-      title: 'باقة اشتراك جديدة',
-      body: saved.title || 'باقة',
-      branchId: saved.branchId || null,
-      resourceType: 'subscription_plan',
-      resourceId: saved.id,
-      data: { price: (saved as any).price },
+    const targets = resolveBranchTargets(dto);
+    const { branchIds, ...data } = dto;
+    const normalized = this.normalizePlanInput(data);
+    // One independent copy per branch; all or nothing
+    const saved = await this.repo.manager.transaction(async (manager) => {
+      const rows: SubscriptionPlan[] = [];
+      for (const branchId of targets) {
+        rows.push(
+          await manager.save(
+            this.repo.create({
+              ...normalized,
+              branchId,
+            } as Partial<SubscriptionPlan>),
+          ),
+        );
+      }
+      return rows;
     });
-    return saved;
+    for (const plan of saved) {
+      await this.adminNotifications.notify({
+        type: 'SUBSCRIPTION_PLAN_CREATED',
+        severity: 'success',
+        title: 'باقة اشتراك جديدة',
+        body: plan.title || 'باقة',
+        branchId: plan.branchId || null,
+        resourceType: 'subscription_plan',
+        resourceId: plan.id,
+        data: { price: plan.price },
+      });
+    }
+    return branchIds ? saved : saved[0];
   }
 
   async update(
