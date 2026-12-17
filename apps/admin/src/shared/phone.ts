@@ -1,7 +1,8 @@
 import type { Rule } from 'antd/es/form';
 import type { TFunction } from 'i18next';
 
-const SAUDI_MOBILE_PATTERN = /^5\d{8}$/;
+// shortcut: Egyptian mobiles (+20 1XXXXXXXXX) while testing on the demo; revert this commit to go back to Saudi before production.
+const SAUDI_MOBILE_PATTERN = /^1[0125]\d{8}$/;
 
 export function isValidSaudiMobileDigits(value: string): boolean {
   return SAUDI_MOBILE_PATTERN.test(value.replace(/\D/g, ''));
@@ -9,7 +10,7 @@ export function isValidSaudiMobileDigits(value: string): boolean {
 
 export function buildSaudiPhone(nineDigits: string): string {
   const digits = nineDigits.replace(/\D/g, '');
-  return `+966${digits}`;
+  return `+20${digits}`;
 }
 
 export function saudiPhoneFormRules(t: TFunction, required = false): Rule[] {

@@ -12,25 +12,26 @@ export function toAsciiDigits(input: string): string {
   });
 }
 
-/** Extract 9-digit Saudi mobile local part (5XXXXXXXX) or return null. */
+// shortcut: Egyptian mobiles (+20 1XXXXXXXXX) while testing on the demo; revert this commit to go back to Saudi before production.
+/** Extract the mobile local part (1XXXXXXXXX) or return null. */
 export function extractSaudiMobileDigits(phone: string): string | null {
   if (!phone?.trim()) return null;
 
   let cleaned = toAsciiDigits(phone.trim()).replace(/[\s\-().]/g, '');
 
-  if (cleaned.startsWith('+966')) cleaned = cleaned.slice(4);
-  else if (cleaned.startsWith('00966')) cleaned = cleaned.slice(5);
-  else if (cleaned.startsWith('966')) cleaned = cleaned.slice(3);
+  if (cleaned.startsWith('+20')) cleaned = cleaned.slice(3);
+  else if (cleaned.startsWith('0020')) cleaned = cleaned.slice(4);
+  else if (cleaned.startsWith('20')) cleaned = cleaned.slice(2);
   else if (cleaned.startsWith('00')) cleaned = cleaned.slice(2);
   else if (cleaned.startsWith('0')) cleaned = cleaned.slice(1);
 
-  if (/^5\d{8}$/.test(cleaned)) return cleaned;
+  if (/^1[0125]\d{8}$/.test(cleaned)) return cleaned;
   return null;
 }
 
 export function toSaudiE164(phone: string): string | null {
   const digits = extractSaudiMobileDigits(phone);
-  return digits ? `+966${digits}` : null;
+  return digits ? `+20${digits}` : null;
 }
 
 export function isValidSaudiPhone(phone: string): boolean {

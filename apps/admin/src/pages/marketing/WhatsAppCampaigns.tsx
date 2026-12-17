@@ -50,7 +50,7 @@ type Report = {
 
 const PRODUCT_TYPES = ['ticket', 'offer', 'subscription', 'event', 'trip']
 const STATUS_COLOR: Record<string, string> = { queued: 'default', sent: 'blue', delivered: 'cyan', read: 'green', failed: 'red' }
-const SAUDI_MOBILE = /^(?:\+?966|00966|0)?5\d{8}$/
+const SAUDI_MOBILE = /^(?:\+?20|0020|0)?1[0125]\d{8}$/
 
 /** Every cell of the first sheet that looks like a phone number (Excel or CSV). */
 async function readPhones(file: File): Promise<string[]> {
@@ -68,7 +68,7 @@ function checkPhones(phones: string[]) {
   for (const p of phones) {
     const digits = p.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[\s\-().]/g, '')
     if (!SAUDI_MOBILE.test(digits)) { invalid++; continue }
-    const key = digits.slice(-9)
+    const key = digits.slice(-10)
     if (seen.has(key)) duplicates++
     else seen.add(key)
   }

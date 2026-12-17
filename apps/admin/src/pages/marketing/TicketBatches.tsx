@@ -55,7 +55,7 @@ const MSG_COLOR: Record<string, string> = { queued: 'default', sent: 'blue', del
 /** 05xxxxxxxx, +9665xxxxxxxx, Arabic digits… → the 9 local digits, or null. */
 function saudiDigits(raw: string): string | null {
   let d = raw.replace(/[٠-٩]/g, (c) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/\D/g, '')
-  d = d.replace(/^(00966|966|0)/, '')
+  d = d.replace(/^(0020|20|0)/, '')
   return isValidSaudiMobileDigits(d) ? d : null
 }
 

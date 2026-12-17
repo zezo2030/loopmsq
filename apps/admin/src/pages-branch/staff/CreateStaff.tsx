@@ -78,8 +78,8 @@ export default function CreateStaff({ onSuccess, onCancel }: Props) {
         rules={saudiPhoneFormRules(t, false)}
       >
         <Input
-          addonBefore="+966"
-          maxLength={9}
+          addonBefore="+20"
+          maxLength={10}
           inputMode="numeric"
           placeholder={t('staff.phone_ph') || '501234567'}
           onChange={(event) => {
