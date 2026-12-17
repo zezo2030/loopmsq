@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "files": {
+    "assets/project.json": "69e3a22880e9427766ddba1421495a035fc15787ce2c44d999c1bc1fc1e6581b",
+    "github.md": "608619acc9f7a7fed26ff8a54581ec88760996b15bafd55d1516448404c01d4f",
+    "run.md": "ca28e4fcde1a553ba8642f0cf2abe84ff6356af638b4dc8c92c386b740eafa21",
+    "scripts/bootstrap.mjs": "15b1b01e4a2bd5a8ea7c3feda76426a5e4b7031dc5976bc6142c0b2f2ffa1b55",
+    "scripts/files.mjs": "5af4c945ea9c0f3b4a63b4a484ee6d85a9e2cf2f340a722017e8db9a5af0f10a",
+    "scripts/install.mjs": "34559e62fdc2cb3082bbeda99113890ad73558359038398bb77071a3b01256ab",
+    "scripts/merge-gate.mjs": "0eea8506e39294bff5a711c9681289daea9e6090fe0bd7898e00cce65f3bb1eb",
+    "setup.md": "823e7bbb80403ad13ca1398469e1fa4ad88451c8957c2aac9600abe49a8adb32",
+    "SKILL.md": "0ed5d9faffd9a2c280b919ec5c9d5e0c43e13d497d758eb7c774df0a5fe64f5f"
+  }
+}

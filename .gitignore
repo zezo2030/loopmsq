@@ -15,3 +15,8 @@ apps/api/zatca-sdk/zatca-envoice-sdk-*/
 # Environment files with secrets (managed outside VCS)
 .env.*
 !.env.example
+
+# Factory runtime state
+/factory/jobs/
+/.scratch/
+node_modules/

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "files": {
+    ".claude/agents/spec-writer.md": "97b1b64c3dcf262b6329461af4b750f50d8004021e1e7235be4f0ad2d045e6b9",
+    ".claude/agents/builder.md": "49a72d85ec343034cf4edf3e878801284eb2f01dd060aa3b7eec1026e896fe2c",
+    ".claude/agents/reviewer-security.md": "912220ab7bab442bbf27612ecb63a3f0aae6c446f7a81bea48b5b5d106fae558",
+    ".claude/agents/reviewer-ux.md": "83359f9cf038d9620c5cd295df10a01d4d673007031a3c8b29b88cad904655c3",
+    ".claude/agents/reviewer-ui.md": "7fdabf49fc28ce933a6541ce61c141783b88284421b1521bd8230cdcfc9dd17e",
+    ".claude/agents/reviewer-code.md": "b7b1432f725d5ec221a6b35993313fb6c29a250c43e8c5b8b582cb4e98ed577c",
+    ".claude/agents/approver.md": "e514be2f8e32aa329b53874c44302e48ecd425d6c922ce4c5373497c75671df9",
+    "factory/dashboard.html": "025450cc3c9e369b9cff1ff303793553eb1cc715155b6662c7153406e6ae3a20",
+    "factory/skill-policy.md": "4939c0ccb822caaa2209caf9dc08cfe7ae7b94df5271b913071947226e7a54e7",
+    "scripts/validate-factory.mjs": "fd7707208c080fb1ad5204ba3dca7fb9d8fb25972e3ccd176d7a416b1c029ba0",
+    "licenses/mattpocock-skills.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+    "docs/agents/issue-tracker.md": "d93cf8e9b3f1fe920c510cccf46be7d855ea08d4d408a13f1e6fc0f5ac965f11",
+    "docs/agents/triage-labels.md": "687807044acaacb04526b2ce6abd05c931cb1525c41cdceb7c57b39131ca448c",
+    "docs/agents/domain.md": "6c9c9075416582a04ce43c6cc8a571989540e627c99cf004818008e0fa69f5a5",
+    "factory/backlog.md": "b44226e76ed4cdef978986cdbcfc744ae1e89e2fbd18a5d44c8ac52a80c21f71"
+  }
+}
