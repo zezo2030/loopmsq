@@ -107,6 +107,27 @@ export class WhatsAppProvider {
     }
   }
 
+  /**
+   * WHATSAPP_ALLOWED_PHONES (comma separated) limits sending to those numbers.
+   * The demo server holds a copy of real customers: it must only message testers.
+   */
+  private restrictToTestPhones(http: AxiosInstance) {
+    const raw = this.configService.get<string>('WHATSAPP_ALLOWED_PHONES');
+    if (!raw?.trim()) return;
+    const digits = (v: unknown) => {
+      const d = String(v ?? '').replace(/\D/g, '');
+      return /^05\d{8}$/.test(d) ? `966${d.slice(1)}` : d;
+    };
+    const allowed = new Set(raw.split(',').map(digits).filter(Boolean));
+    const post = http.post.bind(http);
+    http.post = ((url: string, data?: { to?: unknown }, cfg?: unknown) => {
+      const to = digits(data?.to);
+      if (allowed.has(to)) return post(url, data, cfg as never);
+      this.logger.warn(`WhatsApp to ${to.slice(0, 5)}*** blocked: not a test number`);
+      return Promise.reject(new Error('WHATSAPP_NOT_ALLOWED'));
+    }) as AxiosInstance['post'];
+  }
+
   private async loadConfig(): Promise<void> {
     try {
       const { accessToken, phoneNumberId } = await this.resolveConfig();
@@ -123,6 +144,7 @@ export class WhatsAppProvider {
             },
             timeout: 15000,
           });
+          this.restrictToTestPhones(this.http);
           this.accessToken = accessToken;
           this.phoneNumberId = phoneNumberId;
           this.logger.log('WhatsApp provider configured successfully');

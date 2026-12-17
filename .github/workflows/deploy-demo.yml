@@ -1,0 +1,29 @@
+name: Deploy demo
+
+on:
+  push:
+    branches: [ develop ]
+
+concurrency:
+  group: deploy-demo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.SSH_PORT }}
+          script: |
+            set -e
+            cd /opt/loopmsq-demo
+            git fetch origin develop
+            git reset --hard origin/develop
+            docker compose -f docker-compose.demo.yml up -d --build
+            docker compose -f docker-compose.demo.yml ps
+            docker image prune -f || true

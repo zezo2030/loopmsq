@@ -41,6 +41,29 @@ describe('WhatsAppProvider', () => {
     );
   });
 
+  it('WHATSAPP_ALLOWED_PHONES: only test numbers get messages', async () => {
+    configValues.WHATSAPP_ALLOWED_PHONES = '0500000001, +966 50 000 0002';
+    provider = new WhatsAppProvider(
+      configService as any,
+      redis as any,
+      encryption as any,
+    );
+    try {
+      const msg = { name: 'kinetic_app_campaign', lang: 'ar', bodyParams: ['x'] };
+      const blocked = await provider.sendTemplate({ ...msg, phone: '+966500000003' });
+      expect(blocked.success).toBe(false);
+      expect(post).not.toHaveBeenCalled();
+      await provider.sendOTP('+966500000003', '1234');
+      expect(post).not.toHaveBeenCalled();
+
+      expect((await provider.sendTemplate({ ...msg, phone: '+966500000001' })).success).toBe(true);
+      expect((await provider.sendTemplate({ ...msg, phone: '966500000002' })).success).toBe(true);
+      expect(post).toHaveBeenCalledTimes(2);
+    } finally {
+      delete configValues.WHATSAPP_ALLOWED_PHONES;
+    }
+  });
+
   it('sends gift invites through send_giff with body parameters in order', async () => {
     const result = await provider.sendGiftInvite('+966500000000', {
       senderName: 'Ahmed',
