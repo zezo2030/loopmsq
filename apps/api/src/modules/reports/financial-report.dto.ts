@@ -52,4 +52,10 @@ export class OperationsReportQueryDto {
   @IsOptional()
   @IsIn(['event', 'trip', 'regular', 'welcome', 'campaign', 'reward'])
   kind?: string;
+
+  // Orders paid with this method.
+  @IsOptional() @IsIn([...KNOWN_METHODS, 'other']) method?: string;
+
+  // The tab's own order status: payment (customers), subscription, request (events) or gift.
+  @IsOptional() @Matches(/^[a-z_]{1,30}$/) status?: string;
 }

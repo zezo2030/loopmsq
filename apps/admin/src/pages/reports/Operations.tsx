@@ -19,6 +19,18 @@ const KINDS: Partial<Record<Tab, string[]>> = {
   offers: ['regular', 'welcome', 'campaign', 'reward'],
 }
 
+const METHODS = ['apple_pay', 'mada', 'credit_card', 'debit_card', 'samsung_pay', 'wallet', 'cash', 'bank_transfer', 'other']
+// Order statuses of each tab and their locale prefix; coupons have none.
+const STATUSES: Partial<Record<Tab, { prefix: string; values: string[] }>> = {
+  customers: { prefix: 'fin.status', values: ['completed', 'partially_refunded', 'refunded'] },
+  subscriptions: { prefix: 'ops.sub_status', values: ['active', 'scheduled', 'depleted', 'expired', 'cancelled'] },
+  events: {
+    prefix: 'ops.req_status',
+    values: ['submitted', 'pending', 'under_review', 'quoted', 'invoiced', 'approved', 'deposit_paid', 'paid', 'confirmed', 'completed', 'rejected', 'cancelled'],
+  },
+  gifts: { prefix: 'ops.gift_status', values: ['pending_claim', 'claimed', 'expired', 'cancelled', 'refunded'] },
+}
+
 const num = (v: unknown) => Number(v ?? 0)
 const date = (v: unknown) => (v ? dayjs(v as string).format('YYYY-MM-DD') : '')
 const dateTime = (v: unknown) => (v ? dayjs(v as string).format('YYYY-MM-DD HH:mm') : '')
@@ -359,12 +371,14 @@ export default function OperationsReport({ branchMode = false }: { branchMode?: 
   const [range, setRange] = useState<[Dayjs, Dayjs]>([dayjs().startOf('month'), dayjs()])
   const [branchId, setBranchId] = useState<string>()
   const [kind, setKind] = useState<string>()
+  const [method, setMethod] = useState<string>()
+  const [status, setStatus] = useState<string>()
   const [branchOptions, setBranchOptions] = useState<{ label: string; value: string }[]>([])
   const [data, setData] = useState<Partial<Record<Tab, Data>>>({})
   const [loading, setLoading] = useState(false)
   const [customerId, setCustomerId] = useState<string | null>(null)
 
-  async function load(which: Tab, k = kind) {
+  async function load(which: Tab, k = kind, st = status) {
     setLoading(true)
     try {
       const params = new URLSearchParams({
@@ -373,6 +387,8 @@ export default function OperationsReport({ branchMode = false }: { branchMode?: 
       })
       if (branchId) params.set('branchId', branchId)
       if (k && KINDS[which]?.includes(k)) params.set('kind', k)
+      if (method) params.set('method', method)
+      if (st && STATUSES[which]?.values.includes(st)) params.set('status', st)
       const res = await apiGet<Data>(`/reports/operations/${which}?${params}`)
       setData((d) => ({ ...d, [which]: res }))
     } catch (e) {
@@ -399,7 +415,8 @@ export default function OperationsReport({ branchMode = false }: { branchMode?: 
     const n = next as Tab
     setTab(n)
     setKind(undefined)
-    load(n, undefined) // each tab reloads with the current filters
+    setStatus(undefined)
+    load(n, '', '') // each tab reloads with the current filters; type and status are per tab
   }
 
   const current = data[tab]
@@ -436,6 +453,24 @@ export default function OperationsReport({ branchMode = false }: { branchMode?: 
               value={kind}
               onChange={setKind}
               options={KINDS[tab]!.map((v) => ({ value: v, label: t(`ops.kind.${v}`) }))}
+            />
+          )}
+          <Select
+            placeholder={t('fin.method')}
+            style={{ width: 150 }}
+            allowClear
+            value={method}
+            onChange={setMethod}
+            options={METHODS.map((v) => ({ value: v, label: t(`fin.method.${v}`) }))}
+          />
+          {STATUSES[tab] && (
+            <Select
+              placeholder={t('fin.status')}
+              style={{ width: 150 }}
+              allowClear
+              value={status}
+              onChange={setStatus}
+              options={STATUSES[tab]!.values.map((v) => ({ value: v, label: t(`${STATUSES[tab]!.prefix}.${v}`) }))}
             />
           )}
           <Button type="primary" onClick={() => load(tab)} loading={loading}>

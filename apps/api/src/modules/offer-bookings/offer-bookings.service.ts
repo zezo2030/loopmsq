@@ -747,7 +747,7 @@ export class OfferBookingsService {
   /**
    * Find active offer product with validation.
    */
-  private async findActiveOffer(offerProductId: string): Promise<OfferProduct> {
+  async findActiveOffer(offerProductId: string): Promise<OfferProduct> {
     const offer = await this.offerProductRepo.findOne({
       where: { id: offerProductId },
     });
@@ -788,6 +788,16 @@ export class OfferBookingsService {
     }
 
     const now = new Date();
+
+    // Free tickets may carry a last day to use them (see issueFree).
+    const validUntil: unknown = ticket.metadata?.validUntil;
+    if (
+      ticket.status === OfferTicketStatus.VALID &&
+      typeof validUntil === 'string' &&
+      now > new Date(validUntil)
+    ) {
+      throw new BadRequestException('Ticket expired');
+    }
 
     if (ticket.ticketKind === OfferTicketKind.STANDARD) {
       ticket.status = OfferTicketStatus.USED;
@@ -1308,6 +1318,47 @@ export class OfferBookingsService {
           null,
       },
     };
+  }
+
+  /** A free ticket for an offer (no payment), e.g. from a bulk ticket batch. */
+  async issueFree(
+    userId: string,
+    offer: OfferProduct,
+    opts: { metadata: Record<string, unknown>; validUntil?: Date | null },
+  ): Promise<OfferTicket> {
+    return this.dataSource.transaction(async (manager) => {
+      const booking = await manager.save(
+        manager.create(OfferBooking, {
+          userId,
+          branchId: offer.branchId,
+          offerProductId: offer.id,
+          quantity: 1,
+          offerSnapshot: this.buildOfferSnapshot(offer, 1),
+          subtotal: 0,
+          addonsTotal: 0,
+          totalPrice: 0,
+          paymentStatus: OfferBookingPaymentStatus.COMPLETED,
+          status: OfferBookingStatus.ACTIVE,
+          metadata: opts.metadata,
+        }),
+      );
+      const ticket = await this.createOfferTicket(
+        { manager },
+        booking,
+        offer,
+        offer.offerCategory === OfferCategory.HOUR_BASED
+          ? OfferTicketKind.TIMED
+          : OfferTicketKind.STANDARD,
+      );
+      if (opts.validUntil) {
+        ticket.metadata = {
+          ...ticket.metadata,
+          validUntil: opts.validUntil.toISOString(),
+        };
+        await manager.save(ticket);
+      }
+      return ticket;
+    });
   }
 
   /**

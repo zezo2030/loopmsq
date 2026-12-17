@@ -14,6 +14,7 @@ import {
 } from '../../database/entities/coupon.entity';
 import { CouponRedemption } from '../../database/entities/coupon-redemption.entity';
 import { CouponPhone } from '../../database/entities/coupon-phone.entity';
+import { OfferProduct } from '../../database/entities/offer-product.entity';
 import { User } from '../../database/entities/user.entity';
 import { normalizePhone } from '../../utils/phone.util';
 import { AdminNotificationsService } from '../admin-notifications/admin-notifications.service';
@@ -444,7 +445,7 @@ export class CouponsService {
       this.dataSource.manager,
       found,
       amount,
-      options ?? {},
+      await this.withRealProductType(options ?? {}),
     );
     if (reason) return { valid: false, reason };
 
@@ -452,11 +453,26 @@ export class CouponsService {
     return { valid: true, discountAmount, finalAmount };
   }
 
+  /** The app asks about every offer as "offer"; checkout scopes ticket-based ones as "ticket". */
+  private async withRealProductType<T extends CouponContext>(
+    ctx: T,
+  ): Promise<T> {
+    if (ctx.productType !== 'offer' || !ctx.productId) return ctx;
+    const offer = await this.dataSource.getRepository(OfferProduct).findOne({
+      where: { id: ctx.productId },
+      select: ['id', 'offerCategory'],
+    });
+    return offer
+      ? { ...ctx, productType: offerCouponProductType(offer.offerCategory) }
+      : ctx;
+  }
+
   /**
    * The best auto-apply coupon for this purchase, or null. A visitor (no
    * userId) is treated as a new customer.
    */
-  async applicable(ctx: CouponContext & { amount?: number }) {
+  async applicable(input: CouponContext & { amount?: number }) {
+    const ctx = await this.withRealProductType(input);
     const candidates = await this.repo.find({
       where: { autoApply: true, isActive: true },
     });

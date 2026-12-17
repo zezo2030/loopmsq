@@ -11,6 +11,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -33,10 +34,16 @@ export class CreateTicketBatchDto {
   @IsUUID()
   branchId: string;
 
+  // Ticket type: an offer of the branch; without it, hall entry by the hour.
+  @IsOptional()
+  @IsUUID()
+  offerProductId?: string;
+
+  @ValidateIf((o: CreateTicketBatchDto) => !o.offerProductId)
   @IsInt()
   @Min(1)
   @Max(12)
-  durationHours: number;
+  durationHours?: number;
 
   @IsOptional()
   @IsDateString()

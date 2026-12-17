@@ -128,6 +128,18 @@ export class RewardGrant {
   @Column({ type: 'uuid', nullable: true })
   bookingId: string | null;
 
+  // Gifted free ticket: the hall ticket, the sha256 of its /t/<token> link and
+  // QR, and the recipient's account once the number has one.
+  @Column({ type: 'uuid', nullable: true })
+  ticketId: string | null;
+
+  @Index('IDX_reward_grants_qr', { unique: true })
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  qrTokenHash: string | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  recipientUserId: string | null;
+
   @Column({ type: 'uuid', nullable: true })
   whatsappMessageId: string | null;
 

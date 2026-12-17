@@ -54,7 +54,7 @@ describe('TicketBatchesService.process', () => {
     },
   ];
 
-  function setup() {
+  function setup(over: Record<string, unknown> = {}) {
     const updates: Record<string, any> = {};
     const recipients = {
       find: jest.fn().mockResolvedValue(pending),
@@ -64,7 +64,7 @@ describe('TicketBatchesService.process', () => {
       }),
     };
     const batches = {
-      findOne: jest.fn().mockResolvedValue(batch),
+      findOne: jest.fn().mockResolvedValue({ ...batch, ...over }),
       update: jest.fn().mockResolvedValue(undefined),
     };
     const users = {
@@ -73,7 +73,7 @@ describe('TicketBatchesService.process', () => {
         .mockResolvedValue([{ id: 'u1', phone: enc('0501111111') }]),
     };
     const bookings = {
-      createFreeTicketForAdmin: jest.fn((_a: string, dto: any) =>
+      createFreeTicketForAdmin: jest.fn((_a: string, dto: any, _opts?: any) =>
         dto.userId === 'admin1' && dto.notes.includes('x')
           ? Promise.reject(new Error('boom'))
           : Promise.resolve({
@@ -84,6 +84,9 @@ describe('TicketBatchesService.process', () => {
     };
     const notifications = {
       queueWhatsAppTemplates: jest.fn().mockResolvedValue(['msg']),
+    };
+    const offerBookings = {
+      issueFree: jest.fn().mockResolvedValue({ id: 'ot1' }),
     };
     const encryption = {
       encrypt: enc,
@@ -100,8 +103,9 @@ describe('TicketBatchesService.process', () => {
       notifications as any,
       encryption as any,
       { get: () => 'https://k.test' } as any,
+      offerBookings as any,
     );
-    return { service, updates, bookings, notifications, batches };
+    return { offerBookings, service, updates, bookings, notifications, batches };
   }
 
   it('issues a ticket per number, links registered ones, and sends the QR', async () => {
@@ -150,5 +154,33 @@ describe('TicketBatchesService.process', () => {
       'b1',
       expect.objectContaining({ status: 'completed' }),
     );
+  });
+
+  it('issues the chosen offer as the ticket type', async () => {
+    const offerProduct = { id: 'op1', title: 'ساعتان' };
+    const { service, updates, bookings, offerBookings } = setup({
+      offerProductId: 'op1',
+      offerProduct,
+    });
+    await service.process('b1');
+    expect(bookings.createFreeTicketForAdmin).not.toHaveBeenCalled();
+    expect(offerBookings.issueFree).toHaveBeenCalledWith('u1', offerProduct, {
+      metadata: { ticketBatchId: 'b1' },
+      validUntil: batch.expiresAt,
+    });
+    expect(updates.r1).toMatchObject({
+      status: 'issued',
+      offerTicketId: 'ot1',
+    });
+  });
+
+  it('fails the rows when the chosen offer was deleted', async () => {
+    const { service, updates, bookings } = setup({
+      offerProductId: 'op1',
+      offerProduct: null,
+    });
+    await service.process('b1');
+    expect(bookings.createFreeTicketForAdmin).not.toHaveBeenCalled();
+    expect(updates.r1.status).toBe('failed');
   });
 });

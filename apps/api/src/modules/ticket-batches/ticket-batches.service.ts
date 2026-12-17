@@ -9,7 +9,7 @@ import { InjectQueue } from '@nestjs/bull';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Queue } from 'bull';
 import { createHash, randomBytes } from 'crypto';
-import { DataSource, IsNull, Not, Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { Branch } from '../../database/entities/branch.entity';
 import {
   TicketBatch,
@@ -17,10 +17,12 @@ import {
 } from '../../database/entities/ticket-batch.entity';
 import { User } from '../../database/entities/user.entity';
 import { EncryptionService } from '../../utils/encryption.util';
+import { accountsByPhoneHash } from '../../utils/phone-accounts.util';
 import { toSaudiE164 } from '../../utils/phone.util';
 import { BookingsService } from '../bookings/bookings.service';
 import { hashCouponPhone } from '../coupons/coupons.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { OfferBookingsService } from '../offer-bookings/offer-bookings.service';
 import { CreateTicketBatchDto } from './dto/create-ticket-batch.dto';
 
 export const TICKET_BATCH_QUEUE = 'ticket_batches';
@@ -63,19 +65,22 @@ export class TicketBatchesService {
     private readonly notifications: NotificationsService,
     private readonly encryption: EncryptionService,
     private readonly config: ConfigService,
+    private readonly offerBookings: OfferBookingsService,
   ) {}
 
   list() {
     return this.dataSource.query(
-      `SELECT b.id, b.name, b."branchId", br.name_ar AS "branchName", b."durationHours",
+      `SELECT b.id, b.name, b."branchId", br.name_ar AS "branchName", b."durationHours", op.title AS "offerTitle",
               b."expiresAt", b.status, b.total, b."createdAt", b."completedAt",
               COUNT(r.id) FILTER (WHERE r.status = 'issued')::int AS issued,
-              COUNT(t.id) FILTER (WHERE t.status = 'used')::int AS used
+              COUNT(r.id) FILTER (WHERE t.status = 'used' OR ot."scannedAt" IS NOT NULL)::int AS used
          FROM ticket_batches b
          JOIN branches br ON br.id = b."branchId"
          LEFT JOIN ticket_batch_recipients r ON r."batchId" = b.id
          LEFT JOIN tickets t ON t.id = r."ticketId"
-        GROUP BY b.id, br.name_ar
+         LEFT JOIN offer_tickets ot ON ot.id = r."offerTicketId"
+         LEFT JOIN offer_products op ON op.id = b."offerProductId"
+        GROUP BY b.id, br.name_ar, op.title
         ORDER BY b."createdAt" DESC`,
     );
   }
@@ -88,6 +93,12 @@ export class TicketBatchesService {
     if (dto.expiresAt && new Date(dto.expiresAt) <= new Date()) {
       throw new BadRequestException('Expiry must be in the future');
     }
+    const offer = dto.offerProductId
+      ? await this.offerBookings.findActiveOffer(dto.offerProductId)
+      : null;
+    if (offer && offer.branchId !== dto.branchId) {
+      throw new BadRequestException('Offer belongs to another branch');
+    }
     const { byHash, invalid, duplicates } = cleanBatchRows(dto.recipients);
     if (!byHash.size) throw new BadRequestException('No valid phone numbers');
 
@@ -95,7 +106,10 @@ export class TicketBatchesService {
       this.batches.create({
         name: dto.name.trim(),
         branchId: dto.branchId,
-        durationHours: dto.durationHours,
+        offerProductId: offer?.id ?? null,
+        durationHours: offer
+          ? (offer.hoursConfig?.durationHours ?? 0)
+          : dto.durationHours!,
         expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
         total: byHash.size,
         createdBy: adminId,
@@ -134,10 +148,10 @@ export class TicketBatchesService {
   async process(batchId: string) {
     const batch = await this.batches.findOne({
       where: { id: batchId },
-      relations: ['branch'],
+      relations: ['branch', 'offerProduct'],
     });
     if (!batch) return;
-    const accounts = await this.accountsByPhoneHash();
+    const accounts = await accountsByPhoneHash(this.users, this.encryption);
     const base =
       this.config.get<string>('APP_BASE_URL') || 'https://kinetic-app-sa.org';
     const expiry = batch.expiresAt
@@ -154,28 +168,14 @@ export class TicketBatchesService {
       const token = randomBytes(18).toString('base64url');
       const userId = accounts.get(r.phoneHash) ?? null;
       try {
-        const { booking, tickets } =
-          await this.bookings.createFreeTicketForAdmin(
-            batch.createdBy,
-            {
-              userId: userId ?? batch.createdBy,
-              branchId: batch.branchId,
-              durationHours: batch.durationHours,
-              persons: 1,
-              notes: `دفعة تذاكر مجانية: ${batch.name}${r.name ? ` — ${r.name}` : ''}`,
-            },
-            {
-              notify: false,
-              metadata: {
-                ticketBatchId: batch.id,
-                expiresAt: batch.expiresAt?.toISOString() ?? null,
-              },
-            },
-          );
+        const issued = await this.issue(
+          batch,
+          r.name,
+          userId ?? batch.createdBy,
+        );
         await this.recipients.update(r.id, {
           status: 'issued',
-          bookingId: booking.id,
-          ticketId: tickets[0].id,
+          ...issued,
           qrTokenHash: hashTicketToken(token),
           userId,
           linkedAt: userId ? new Date() : null,
@@ -217,29 +217,42 @@ export class TicketBatchesService {
     });
   }
 
-  // shortcut: decrypts every user's phone once per batch; add a users.phoneHash column when users grow past ~100k.
-  private async accountsByPhoneHash(): Promise<Map<string, string>> {
-    const rows = await this.users.find({
-      where: { phone: Not(IsNull()) },
-      select: ['id', 'phone'],
-    });
-    const map = new Map<string, string>();
-    for (const u of rows) {
-      try {
-        const plain = this.encryption.decrypt(u.phone!);
-        if (plain) map.set(hashCouponPhone(plain), u.id);
-      } catch {
-        // unreadable row: skip
-      }
+  /** One ticket of the batch's type, as the recipient columns that point to it. */
+  private async issue(batch: TicketBatch, name: string | null, userId: string) {
+    if (batch.offerProductId) {
+      if (!batch.offerProduct) throw new Error('Offer no longer exists');
+      const ticket = await this.offerBookings.issueFree(
+        userId,
+        batch.offerProduct,
+        { metadata: { ticketBatchId: batch.id }, validUntil: batch.expiresAt },
+      );
+      return { offerTicketId: ticket.id };
     }
-    return map;
+    const { booking, tickets } = await this.bookings.createFreeTicketForAdmin(
+      batch.createdBy,
+      {
+        userId,
+        branchId: batch.branchId,
+        durationHours: batch.durationHours,
+        persons: 1,
+        notes: `دفعة تذاكر مجانية: ${batch.name}${name ? ` — ${name}` : ''}`,
+      },
+      {
+        notify: false,
+        metadata: {
+          ticketBatchId: batch.id,
+          expiresAt: batch.expiresAt?.toISOString() ?? null,
+        },
+      },
+    );
+    return { bookingId: booking.id, ticketId: tickets[0].id };
   }
 
   /** Created, delivery, registration and use at the branch, plus one row per number. */
   async report(id: string) {
     const batch = await this.batches.findOne({
       where: { id },
-      relations: ['branch'],
+      relations: ['branch', 'offerProduct'],
     });
     if (!batch) throw new NotFoundException('Batch not found');
     const rows: {
@@ -257,13 +270,17 @@ export class TicketBatchesService {
     }[] = await this.dataSource.query(
       `SELECT r.id, r.name, r."phoneMasked", r.status, r.error,
               (r."userId" IS NOT NULL) AS registered, r."linkedAt",
-              m.status AS "messageStatus", t.status AS "ticketStatus",
-              t."scannedAt", br.name_ar AS "usedBranch"
+              m.status AS "messageStatus",
+              COALESCE(t.status::text, CASE WHEN ot."scannedAt" IS NOT NULL
+                THEN 'used' ELSE ot.status::text END) AS "ticketStatus",
+              COALESCE(t."scannedAt", ot."scannedAt") AS "scannedAt", br.name_ar AS "usedBranch"
          FROM ticket_batch_recipients r
          LEFT JOIN whatsapp_messages m ON m.id = r."whatsappMessageId"
          LEFT JOIN tickets t ON t.id = r."ticketId"
          LEFT JOIN bookings bk ON bk.id = r."bookingId"
-         LEFT JOIN branches br ON br.id = bk."branchId" AND t.status = 'used'
+         LEFT JOIN offer_tickets ot ON ot.id = r."offerTicketId"
+         LEFT JOIN branches br ON br.id = COALESCE(bk."branchId", ot."branchId")
+           AND (t.status = 'used' OR ot."scannedAt" IS NOT NULL)
         WHERE r."batchId" = $1
         ORDER BY r."createdAt" ASC`,
       [id],
@@ -281,6 +298,7 @@ export class TicketBatchesService {
         name: batch.name,
         branchName: batch.branch?.name_ar,
         durationHours: batch.durationHours,
+        offerTitle: batch.offerProduct?.title ?? null,
         expiresAt: batch.expiresAt,
         status: batch.status,
         createdAt: batch.createdAt,
@@ -317,13 +335,28 @@ export class TicketBatchesService {
       branchName: string;
       expiresAt: Date | null;
       ticketStatus: string | null;
+      offerTitle: string | null;
+      // Offer tickets are scanned by their own QR; the token is only the link.
+      qrData: string | null;
     }[] = await this.dataSource.query(
-      `SELECT r.name, br.name_ar AS "branchName", b."expiresAt", t.status AS "ticketStatus"
+      `SELECT r.name, br.name_ar AS "branchName", b."expiresAt",
+              COALESCE(t.status::text, CASE WHEN ot."scannedAt" IS NOT NULL
+                THEN 'used' ELSE ot.status::text END) AS "ticketStatus",
+              op.title AS "offerTitle", ot.metadata->>'qrData' AS "qrData"
          FROM ticket_batch_recipients r
          JOIN ticket_batches b ON b.id = r."batchId"
          JOIN branches br ON br.id = b."branchId"
          LEFT JOIN tickets t ON t.id = r."ticketId"
-        WHERE r."qrTokenHash" = $1`,
+         LEFT JOIN offer_tickets ot ON ot.id = r."offerTicketId"
+         LEFT JOIN offer_products op ON op.id = b."offerProductId"
+        WHERE r."qrTokenHash" = $1
+       UNION ALL
+       SELECT g."recipientName", br.name_ar, g."expiresAt", t.status::text, NULL, NULL
+         FROM reward_grants g
+         JOIN tickets t ON t.id = g."ticketId"
+         JOIN bookings bk ON bk.id = g."bookingId"
+         JOIN branches br ON br.id = bk."branchId"
+        WHERE g."qrTokenHash" = $1`,
       [hashTicketToken(token)],
     );
     return row ?? null;

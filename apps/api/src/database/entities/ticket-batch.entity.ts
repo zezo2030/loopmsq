@@ -8,6 +8,7 @@ import {
   PrimaryGeneratedColumn,
 } from 'typeorm';
 import { Branch } from './branch.entity';
+import { OfferProduct } from './offer-product.entity';
 
 export type TicketBatchStatus = 'processing' | 'completed';
 export type TicketBatchRecipientStatus = 'pending' | 'issued' | 'failed';
@@ -28,6 +29,15 @@ export class TicketBatch {
   @JoinColumn({ name: 'branchId' })
   branch?: Branch;
 
+  // Ticket type: an offer of the branch, or null for plain hall entry.
+  @Column({ type: 'uuid', nullable: true })
+  offerProductId: string | null;
+
+  @ManyToOne(() => OfferProduct, { nullable: true })
+  @JoinColumn({ name: 'offerProductId' })
+  offerProduct?: OfferProduct | null;
+
+  // 0 when the offer has no fixed hours.
   @Column({ type: 'int' })
   durationHours: number;
 
@@ -93,6 +103,10 @@ export class TicketBatchRecipient {
 
   @Column({ type: 'uuid', nullable: true })
   ticketId: string | null;
+
+  // Set instead of bookingId/ticketId when the batch issues an offer's ticket.
+  @Column({ type: 'uuid', nullable: true })
+  offerTicketId: string | null;
 
   // sha256 of the public token: the /t/<token> link and the QR in the message.
   @Index('IDX_ticket_batch_recipients_qr', { unique: true })

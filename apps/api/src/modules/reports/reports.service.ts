@@ -24,11 +24,14 @@ export type FinancialFilters = {
 };
 
 /** One row per payment with its order's service, branch, payer and e-invoice VAT. */
+/** How payment `p` was paid: its method, or Apple Pay from Moyasar's source type. */
+export const PAYMENT_CHANNEL_SQL = `CASE WHEN lower(p."gatewayResponse"->>'sourceType') = 'applepay'
+        THEN 'apple_pay' ELSE p.method::text END`;
+
 export const PAYMENTS_BASE_SQL = `
     SELECT p.id, p.status::text AS status, p.amount, p."refundedAmount",
       COALESCE(p."paidAt", p."createdAt") AS "paidAt",
-      CASE WHEN lower(p."gatewayResponse"->>'sourceType') = 'applepay'
-        THEN 'apple_pay' ELSE p.method::text END AS channel,
+      ${PAYMENT_CHANNEL_SQL} AS channel,
       CASE
         WHEN p."offerBookingId" IS NOT NULL THEN 'offer'
         WHEN p."subscriptionPurchaseId" IS NOT NULL THEN 'subscription'

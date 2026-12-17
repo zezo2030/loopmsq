@@ -47,7 +47,7 @@ type Grant = {
   createdAt: string
 }
 
-type NamedProduct = { id: string; title: string }
+type NamedProduct = { id: string; title: string; offerCategory?: string }
 type OfferLists = { offers?: NamedProduct[]; ticketOffers?: NamedProduct[]; hoursOffers?: NamedProduct[] }
 
 type Branch = { id: string; name_ar: string }
@@ -80,7 +80,7 @@ export default function Rewards() {
       ])
       const offerList = offers?.offers || [...(offers?.ticketOffers || []), ...(offers?.hoursOffers || [])]
       return [
-        ...offerList.map((o) => ({ value: o.id, label: o.title, type: 'offer' as const })),
+        ...offerList.map((o) => ({ value: o.id, label: o.title, type: o.offerCategory === 'ticket_based' ? ('ticket' as const) : ('offer' as const) })),
         ...(plans?.plans || []).map((p) => ({ value: p.id, label: p.title, type: 'subscription' as const })),
       ]
     },
@@ -150,7 +150,8 @@ export default function Rewards() {
       rewardType: v.rewardType,
       rewardValue: num(v.rewardValue),
       rewardProductType: v.rewardProductType,
-      rewardProductId: v.rewardProductId || null,
+      // A free ticket is plain hall entry, not a specific offer.
+      rewardProductId: v.rewardType === 'free' && v.rewardProductType === 'ticket' ? null : v.rewardProductId || null,
       ticketHours: v.rewardType === 'free' && v.rewardProductType === 'ticket' ? v.ticketHours : null,
       beneficiary: v.beneficiary,
       validityDays: v.validityDays,
@@ -256,8 +257,8 @@ export default function Rewards() {
             <Form.Item name="rewardProductType" label={t('rewards.product_type')} rules={[{ required: true }]}>
               <Select style={{ width: 160 }} options={PRODUCT_TYPES.map((v) => ({ value: v, label: ptLabel(v) }))} onChange={() => form.setFieldValue('rewardProductId', null)} />
             </Form.Item>
-            <Form.Item noStyle shouldUpdate={(a, b) => a.rewardProductType !== b.rewardProductType}>
-              {({ getFieldValue }) => productOptions(getFieldValue('rewardProductType')).length > 0 && (
+            <Form.Item noStyle shouldUpdate={(a, b) => a.rewardType !== b.rewardType || a.rewardProductType !== b.rewardProductType}>
+              {({ getFieldValue }) => !(getFieldValue('rewardType') === 'free' && getFieldValue('rewardProductType') === 'ticket') && productOptions(getFieldValue('rewardProductType')).length > 0 && (
                 <Form.Item name="rewardProductId" label={t('rewards.product_optional')}>
                   <Select allowClear style={{ width: 220 }} options={productOptions(getFieldValue('rewardProductType'))} />
                 </Form.Item>

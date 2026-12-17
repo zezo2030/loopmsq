@@ -6,10 +6,15 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { randomBytes } from 'crypto';
+import { DataSource, In, IsNull, MoreThan, Not, Repository } from 'typeorm';
 import type { CouponProductType } from '../../database/entities/coupon.entity';
 import { Coupon } from '../../database/entities/coupon.entity';
 import { CouponPhone } from '../../database/entities/coupon-phone.entity';
+import {
+  OfferCategory,
+  OfferProduct,
+} from '../../database/entities/offer-product.entity';
 import { Payment, PaymentStatus } from '../../database/entities/payment.entity';
 import {
   RewardChoice,
@@ -18,6 +23,7 @@ import {
 } from '../../database/entities/reward-rule.entity';
 import { User } from '../../database/entities/user.entity';
 import { EncryptionService } from '../../utils/encryption.util';
+import { accountsByPhoneHash } from '../../utils/phone-accounts.util';
 import { toSaudiE164 } from '../../utils/phone.util';
 import { BookingsService } from '../bookings/bookings.service';
 import {
@@ -27,6 +33,7 @@ import {
 } from '../coupons/campaigns.service';
 import { hashCouponPhone } from '../coupons/coupons.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { hashTicketToken } from '../ticket-batches/ticket-batches.service';
 import {
   CreateRewardRuleDto,
   RewardChoiceDto,
@@ -42,6 +49,9 @@ export interface RewardContext {
   productType: CouponProductType;
   productId?: string | null;
   quantity: number;
+  // Tickets bought when the product is a ticket-based offer: the app sells hall
+  // tickets this way, so "buy N tickets" rules count them.
+  ticketCount?: number | null;
   amount: number;
 }
 
@@ -64,10 +74,13 @@ export function ruleApplies(
   if (rule.endsAt && new Date(rule.endsAt) < now) return false;
   if (rule.branchIds?.length && !rule.branchIds.includes(ctx.branchId))
     return false;
-  if (rule.conditionProductType !== ctx.productType) return false;
+  const asTickets =
+    rule.conditionProductType === 'ticket' && ctx.ticketCount != null;
+  if (!asTickets && rule.conditionProductType !== ctx.productType) return false;
   if (rule.conditionProductId && rule.conditionProductId !== ctx.productId)
     return false;
-  if (ctx.quantity < rule.conditionQuantity) return false;
+  if ((asTickets ? ctx.ticketCount! : ctx.quantity) < rule.conditionQuantity)
+    return false;
   if (rule.minAmount != null && ctx.amount < Number(rule.minAmount))
     return false;
   return true;
@@ -106,6 +119,7 @@ type MineRow = Pick<
   usageCount: number | null;
   senderName: string | null;
   received: boolean;
+  ticketUsed: boolean;
 };
 
 type PurchaseRow = {
@@ -158,7 +172,8 @@ const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 /**
  * Flexible "buy X, get Y" rewards. A completed payment that meets a rule earns
  * one reward: kept by the buyer (personal coupon or free ticket) or gifted to
- * a phone number (coupon for that number + WhatsApp message).
+ * a phone number (a free ticket with its QR, or a coupon for that number, sent
+ * over WhatsApp).
  */
 @Injectable()
 export class RewardsService {
@@ -235,6 +250,20 @@ export class RewardsService {
   }
 
   async remove(id: string) {
+    // A gifted ticket's WhatsApp QR is looked up through its grant.
+    if (
+      await this.grants.exists({
+        where: {
+          ruleId: id,
+          qrTokenHash: Not(IsNull()),
+          expiresAt: MoreThan(new Date()),
+        },
+      })
+    ) {
+      throw new BadRequestException(
+        'This rule has gifted tickets that are still valid; disable it instead',
+      );
+    }
     // Granted coupons and tickets stay valid; only the rule and its log go.
     await this.rules.delete(id);
     return { success: true };
@@ -242,12 +271,36 @@ export class RewardsService {
 
   // ---- Customer ----
 
+  /** Adds ticketCount when the product is a ticket-based offer. */
+  private async withTickets(ctx: RewardContext): Promise<RewardContext> {
+    if (ctx.productType !== 'offer' || !ctx.productId) return ctx;
+    const perOffer = await this.ticketsPerOffer(ctx.productId);
+    return perOffer ? { ...ctx, ticketCount: ctx.quantity * perOffer } : ctx;
+  }
+
+  /** Paid tickets in one ticket-based offer; null for any other offer. */
+  private async ticketsPerOffer(offerId: string): Promise<number | null> {
+    const offer = await this.dataSource.getRepository(OfferProduct).findOne({
+      where: { id: offerId },
+      select: ['id', 'offerCategory', 'ticketConfig'],
+    });
+    if (offer?.offerCategory !== OfferCategory.TICKET_BASED) return null;
+    return Math.max(1, Number(offer.ticketConfig?.paidTicketCount) || 1);
+  }
+
   /** The rule this purchase earns, best (largest condition) first, within its per-customer limit. */
-  async findRule(ctx: RewardContext): Promise<RewardRule | null> {
+  async findRule(input: RewardContext): Promise<RewardRule | null> {
+    const ctx = await this.withTickets(input);
     const now = new Date();
     const candidates = (
       await this.rules.find({
-        where: { isActive: true, conditionProductType: ctx.productType },
+        where: {
+          isActive: true,
+          conditionProductType:
+            ctx.ticketCount != null
+              ? In([ctx.productType, 'ticket'])
+              : ctx.productType,
+        },
         order: { conditionQuantity: 'DESC', createdAt: 'DESC' },
       })
     ).filter((r) => ruleApplies(r, ctx, now));
@@ -266,10 +319,20 @@ export class RewardsService {
   /** Active rules for a branch/product page (no buyer: limits are not applied). */
   async offers(q: RewardOffersQueryDto) {
     const now = new Date();
+    const ticketOffer =
+      q.productType === 'offer' &&
+      !!q.productId &&
+      (await this.ticketsPerOffer(q.productId)) != null;
     const rules = await this.rules.find({
       where: {
         isActive: true,
-        ...(q.productType ? { conditionProductType: q.productType } : {}),
+        ...(q.productType
+          ? {
+              conditionProductType: ticketOffer
+                ? In([q.productType, 'ticket'])
+                : q.productType,
+            }
+          : {}),
       },
       order: { conditionQuantity: 'ASC', createdAt: 'DESC' },
     });
@@ -334,7 +397,9 @@ export class RewardsService {
       `SELECT g.id, g.choice, g."expiresAt", g."createdAt", g."bookingId", g.message,
               r.name, r."rewardType", r."rewardValue", r."rewardProductType",
               c.code, c."usageCount", u.name AS "senderName",
-              (g.choice = 'gift') AS received
+              (g.choice = 'gift') AS received,
+              EXISTS (SELECT 1 FROM tickets t
+                WHERE t."bookingId" = g."bookingId" AND t.status = 'used') AS "ticketUsed"
          FROM reward_grants g
          JOIN reward_rules r ON r.id = g."ruleId"
          LEFT JOIN coupons c ON c.id = g."couponId"
@@ -353,7 +418,7 @@ export class RewardsService {
       message: r.received ? r.message : null,
       code: r.code,
       bookingId: r.bookingId,
-      used: Number(r.usageCount) > 0,
+      used: Number(r.usageCount) > 0 || r.ticketUsed,
       expiresAt: r.expiresAt,
       expired: new Date(r.expiresAt) < new Date(),
     }));
@@ -461,22 +526,34 @@ export class RewardsService {
       throw e;
     }
 
+    let qrToken: string | null = null;
     try {
-      if (
-        choice === 'keep' &&
-        rule.rewardType === 'free' &&
-        rule.rewardProductType === 'ticket'
-      ) {
-        const { booking } = await this.bookings.createFreeTicketForAdmin(
+      if (rule.rewardType === 'free' && rule.rewardProductType === 'ticket') {
+        // A number without an account: an admin holds the ticket until it signs in
+        // (CampaignsService.linkPhone), and the WhatsApp QR works meanwhile.
+        const recipientId = grant.recipientPhoneHash
+          ? ((
+              await accountsByPhoneHash(
+                this.dataSource.getRepository(User),
+                this.encryption,
+              )
+            ).get(grant.recipientPhoneHash) ?? null)
+          : null;
+        const holder =
+          choice === 'keep'
+            ? ctx.userId
+            : (recipientId ?? rule.createdBy ?? ctx.userId);
+        const { booking, tickets } = await this.bookings.createFreeTicketForAdmin(
           rule.createdBy ?? ctx.userId,
           {
-            userId: ctx.userId,
+            userId: holder,
             branchId: ctx.branchId,
             durationHours: rule.ticketHours ?? 2,
             persons: 1,
             notes: `مكافأة: ${rule.name}`,
           },
           {
+            notify: choice === 'keep' || !!recipientId,
             metadata: {
               rewardGrantId: grant.id,
               expiresAt: expiresAt.toISOString(),
@@ -484,6 +561,12 @@ export class RewardsService {
           },
         );
         grant.bookingId = booking.id;
+        if (choice === 'gift') {
+          qrToken = randomBytes(18).toString('base64url');
+          grant.ticketId = tickets[0].id;
+          grant.qrTokenHash = hashTicketToken(qrToken);
+          grant.recipientUserId = recipientId;
+        }
       } else {
         grant.couponId = await this.createCoupon(
           rule,
@@ -501,7 +584,7 @@ export class RewardsService {
     }
 
     if (choice === 'gift')
-      await this.sendGift(rule, grant, ctx.userId, giftPhone!);
+      await this.sendGift(rule, grant, ctx.userId, giftPhone!, qrToken);
     return grant;
   }
 
@@ -552,8 +635,9 @@ export class RewardsService {
     grant: RewardGrant,
     senderId: string,
     phone: string,
+    qrToken: string | null,
   ) {
-    if (!rule.imageUrl) {
+    if (!rule.imageUrl && !qrToken) {
       this.logger.warn(`Reward ${rule.id} has no image; gift WhatsApp skipped`);
       return;
     }
@@ -570,9 +654,12 @@ export class RewardsService {
           {
             phone,
             referenceId: grant.id,
-            headerImageUrl: rule.imageUrl.startsWith('/')
-              ? `${base}${rule.imageUrl}`
-              : rule.imageUrl,
+            // A gifted ticket shows its QR, so it can be scanned from the message.
+            headerImageUrl: qrToken
+              ? `${base}/t/${qrToken}/qr.png`
+              : rule.imageUrl!.startsWith('/')
+                ? `${base}${rule.imageUrl}`
+                : rule.imageUrl!,
             bodyParams: [
               oneLine(sender?.name ?? '') || 'صديقك',
               rewardLabel(rule),

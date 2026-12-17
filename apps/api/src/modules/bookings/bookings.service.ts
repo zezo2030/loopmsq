@@ -109,10 +109,13 @@ export class BookingsService {
       relations: ['booking', 'booking.branch', 'booking.user'],
     });
     if (!ticket && !mappedHash) {
-      // Batch tickets sent over WhatsApp keep their own QR even after the app
-      // rotates the ticket's hash (see TicketsService.getTicketQR).
+      // Batch and gifted tickets sent over WhatsApp keep their own QR even after
+      // the app rotates the ticket's hash (see TicketsService.getTicketQR).
       const [row]: { ticketId: string }[] = await this.dataSource.query(
         `SELECT "ticketId" FROM ticket_batch_recipients
+          WHERE "qrTokenHash" = $1 AND "ticketId" IS NOT NULL
+         UNION ALL
+         SELECT "ticketId" FROM reward_grants
           WHERE "qrTokenHash" = $1 AND "ticketId" IS NOT NULL`,
         [qrTokenHash],
       );

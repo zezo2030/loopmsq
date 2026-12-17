@@ -16,6 +16,7 @@ type Batch = {
   name: string
   branchName: string
   durationHours: number
+  offerTitle: string | null
   expiresAt?: string | null
   status: 'processing' | 'completed'
   total: number
@@ -106,7 +107,8 @@ export default function TicketBatches() {
         columns={[
           { title: t('ticket_batches.name'), dataIndex: 'name' },
           { title: t('ticket_batches.branch'), dataIndex: 'branchName' },
-          { title: t('ticket_batches.duration'), dataIndex: 'durationHours' },
+          { title: t('ticket_batches.type'), dataIndex: 'offerTitle', render: (v: string | null) => v || t('ticket_batches.type_hall') },
+          { title: t('ticket_batches.duration'), dataIndex: 'durationHours', render: (v: number) => v || '—' },
           { title: t('ticket_batches.expires_at'), dataIndex: 'expiresAt', render: (v?: string | null) => (v ? dayjs(v).format('YYYY-MM-DD') : '—') },
           { title: t('ticket_batches.status'), dataIndex: 'status', render: (v: string) => <Tag color={v === 'completed' ? 'green' : 'blue'}>{t(`ticket_batches.status_${v}`)}</Tag> },
           { title: t('ticket_batches.issued'), render: (_: unknown, r: Batch) => `${r.issued} / ${r.total}` },
@@ -134,6 +136,13 @@ function CreateModal({ onClose }: { onClose: () => void }) {
       return Array.isArray(res) ? res : res.items || res.branches || []
     },
   })
+  const branchId = Form.useWatch('branchId', form)
+  const offerProductId = Form.useWatch('offerProductId', form)
+  const { data: offers } = useQuery<{ offers?: { id: string; title: string }[] }>({
+    queryKey: ['ticket-batches:offers', branchId],
+    enabled: !!branchId,
+    queryFn: () => apiGet(`/admin/offer-products?branchId=${branchId}&isActive=true&status=active&limit=500`),
+  })
   const counts = useMemo(() => ({
     valid: rows.filter((r) => r.state === 'valid').length,
     invalid: rows.filter((r) => r.state === 'invalid').length,
@@ -144,7 +153,8 @@ function CreateModal({ onClose }: { onClose: () => void }) {
     mutationFn: (v: any) => apiPost<{ summary: { valid: number } }>('/admin/ticket-batches', {
       name: v.name,
       branchId: v.branchId,
-      durationHours: v.durationHours,
+      offerProductId: v.offerProductId || undefined,
+      durationHours: v.offerProductId ? undefined : v.durationHours,
       expiresAt: v.expiresAt ? v.expiresAt.endOf('day').toISOString() : undefined,
       // Errors and duplicates are dropped here; the API checks again.
       recipients: rows.filter((r) => r.state === 'valid').map((r) => ({ name: r.name || undefined, phone: r.phone })),
@@ -192,15 +202,30 @@ function CreateModal({ onClose }: { onClose: () => void }) {
               <Select
                 showSearch
                 optionFilterProp="label"
+                onChange={() => form.setFieldValue('offerProductId', undefined)}
                 options={(branches || []).map((b: any) => ({ value: b.id, label: b.name_ar || b.name_en || b.name }))}
               />
             </Form.Item>
           </Col>
           <Col span={12}>
-            <Form.Item name="durationHours" label={t('ticket_batches.duration')} rules={[{ required: true }]} extra={t('ticket_batches.duration_hint')}>
-              <InputNumber min={1} max={12} style={{ width: '100%' }} />
+            <Form.Item name="offerProductId" label={t('ticket_batches.type')} extra={t('ticket_batches.type_hint')}>
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                disabled={!branchId}
+                placeholder={t('ticket_batches.type_hall')}
+                options={(offers?.offers || []).map((o) => ({ value: o.id, label: o.title }))}
+              />
             </Form.Item>
           </Col>
+          {!offerProductId && (
+            <Col span={12}>
+              <Form.Item name="durationHours" label={t('ticket_batches.duration')} rules={[{ required: true }]} extra={t('ticket_batches.duration_hint')}>
+                <InputNumber min={1} max={12} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          )}
           <Col span={12}>
             <Form.Item name="expiresAt" label={t('ticket_batches.expires_at')} extra={t('ticket_batches.expires_hint')}>
               <DatePicker style={{ width: '100%' }} disabledDate={(d) => d.isBefore(dayjs(), 'day')} />

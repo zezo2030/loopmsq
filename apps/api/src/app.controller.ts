@@ -147,7 +147,16 @@ export class AppController {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Vary', 'User-Agent');
     if (/iPhone|iPad|iPod/i.test(ua)) return res.redirect(302, iosStoreUrl);
-    if (/Android/i.test(ua)) return res.redirect(302, androidStoreUrl);
+    // Play hands `referrer` to the app on first launch, so a fresh install keeps the code.
+    if (/Android/i.test(ua)) {
+      const sep = androidStoreUrl.includes('?') ? '&' : '?';
+      return res.redirect(
+        302,
+        code
+          ? `${androidStoreUrl}${sep}referrer=${encodeURIComponent(`campaign_code=${code}`)}`
+          : androidStoreUrl,
+      );
+    }
 
     // Desktop or unknown device: offer both stores.
     const esc = (v: string) =>

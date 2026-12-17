@@ -1,7 +1,9 @@
 import { CouponPhone } from '../../database/entities/coupon-phone.entity';
 import { Payment, PaymentStatus } from '../../database/entities/payment.entity';
 import { RewardRule } from '../../database/entities/reward-rule.entity';
+import { OfferProduct } from '../../database/entities/offer-product.entity';
 import { hashCouponPhone } from '../coupons/coupons.service';
+import { hashTicketToken } from '../ticket-batches/ticket-batches.service';
 import {
   RewardContext,
   RewardsService,
@@ -100,6 +102,8 @@ describe('RewardsService', () => {
     granted?: number;
     payment?: Payment;
     existing?: boolean;
+    offer?: Partial<OfferProduct>;
+    users?: { id: string; phone: string }[];
   }) {
     const saved: any[] = [];
     const rules = { find: jest.fn().mockResolvedValue(opts.rules ?? [rule()]) };
@@ -126,7 +130,12 @@ describe('RewardsService', () => {
       getRepository: jest.fn((e) =>
         e === Payment
           ? { findOne: jest.fn().mockResolvedValue(opts.payment ?? payment()) }
-          : { findOne: jest.fn().mockResolvedValue({ name: 'سارة' }) },
+          : e === OfferProduct
+            ? { findOne: jest.fn().mockResolvedValue(opts.offer ?? null) }
+            : {
+                findOne: jest.fn().mockResolvedValue({ name: 'سارة' }),
+                find: jest.fn().mockResolvedValue(opts.users ?? []),
+              },
       ),
       query: jest.fn(async (sql: string) =>
         sql.includes('FROM bookings')
@@ -138,7 +147,7 @@ describe('RewardsService', () => {
     const bookings = {
       createFreeTicketForAdmin: jest
         .fn()
-        .mockResolvedValue({ booking: { id: 'fb1' }, tickets: [] }),
+        .mockResolvedValue({ booking: { id: 'fb1' }, tickets: [{ id: 't1' }] }),
     };
     const notifications = {
       queueWhatsAppTemplates: jest.fn().mockResolvedValue(['wa1']),
@@ -150,7 +159,7 @@ describe('RewardsService', () => {
       dataSource as any,
       bookings as any,
       notifications as any,
-      {} as any,
+      { decrypt: (v: string) => v } as any,
       config as any,
     );
     return { service, grants, m, saved, bookings, notifications };
@@ -199,6 +208,13 @@ describe('RewardsService', () => {
 
   it('gift: coupon tied to the recipient number and a WhatsApp message', async () => {
     const { service, saved, m, notifications, grants } = setup({
+      rules: [
+        rule({
+          rewardType: 'percentage',
+          rewardValue: 20,
+          rewardProductType: 'offer',
+        }),
+      ],
       payment: payment({
         reward: {
           choice: 'gift',
@@ -217,8 +233,8 @@ describe('RewardsService', () => {
     expect(saved[0]).toMatchObject({
       audience: 'phone_list',
       targetUserId: null,
-      discountValue: 100,
-      productTypes: ['ticket'],
+      discountValue: 20,
+      productTypes: ['offer'],
     });
     expect(m.insert).toHaveBeenCalledWith(CouponPhone, {
       couponId: 'c1',
@@ -232,12 +248,65 @@ describe('RewardsService', () => {
     });
     expect(sent.recipients[0].bodyParams.slice(0, 3)).toEqual([
       'سارة',
-      'تذكرة دخول مجانية',
+      'خصم 20% على العروض',
       'كل عام وأنت بخير',
     ]);
     expect(grants.update).toHaveBeenCalledWith('g1', {
       whatsappMessageId: 'wa1',
     });
+  });
+
+  const giftPayment = () =>
+    payment({ reward: { choice: 'gift', name: 'نورة', phone: '0551234567' } });
+
+  it('gifted free ticket: a real ticket whose QR heads the WhatsApp message', async () => {
+    const { service, bookings, notifications, saved } = setup({
+      payment: giftPayment(),
+    });
+    const g = await service.grantForPayment('pay1');
+    // Not registered: the admin holds it, and nobody is told it is theirs.
+    const [, dto, opts] = bookings.createFreeTicketForAdmin.mock.calls[0];
+    expect(dto.userId).toBe('admin1');
+    expect(opts.notify).toBe(false);
+    expect(saved).toHaveLength(0);
+    expect(g).toMatchObject({ bookingId: 'fb1', ticketId: 't1' });
+    const url: string =
+      notifications.queueWhatsAppTemplates.mock.calls[0][0].recipients[0]
+        .headerImageUrl;
+    const token = /\/t\/([\w-]{20,64})\/qr\.png$/.exec(url)![1];
+    expect(g!.qrTokenHash).toBe(hashTicketToken(token));
+  });
+
+  it('gifted free ticket goes straight to a registered number', async () => {
+    const { service, bookings } = setup({
+      payment: giftPayment(),
+      users: [{ id: 'u9', phone: '0551234567' }],
+    });
+    const g = await service.grantForPayment('pay1');
+    const [, dto, opts] = bookings.createFreeTicketForAdmin.mock.calls[0];
+    expect(dto.userId).toBe('u9');
+    expect(opts.notify).toBe(true);
+    expect(g!.recipientUserId).toBe('u9');
+  });
+
+  it('"buy 3 tickets" counts tickets bought as a ticket-based offer', async () => {
+    const buy = (offerCategory: string, quantity: number, paid = 1) =>
+      setup({
+        offer: {
+          offerCategory,
+          ticketConfig: { paidTicketCount: paid },
+        } as Partial<OfferProduct>,
+      }).service.preview('u1', {
+        branchId: 'b1',
+        productType: 'offer',
+        productId: 'op1',
+        quantity,
+        amount: 150,
+      });
+    expect((await buy('ticket_based', 3)).reward).not.toBeNull();
+    expect((await buy('ticket_based', 1, 3)).reward).not.toBeNull();
+    expect((await buy('ticket_based', 2)).reward).toBeNull();
+    expect((await buy('hour_based', 3)).reward).toBeNull();
   });
 
   it('a self-only rule keeps the reward even when a gift was asked', async () => {

@@ -48,7 +48,7 @@ export class TicketBatchesController {
 const esc = (v: string) =>
   v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 
-/** Public ticket link from the WhatsApp message; the token is the QR itself. */
+/** Public ticket link from the WhatsApp message (batches and gifted tickets). */
 @Controller('t')
 export class PublicTicketController {
   constructor(private readonly service: TicketBatchesService) {}
@@ -56,10 +56,9 @@ export class PublicTicketController {
   @Get(':token/qr.png')
   @ApiExcludeEndpoint()
   async qr(@Param('token') token: string, @Res() res: Response) {
-    if (!(await this.service.findPublic(token))) {
-      return res.status(404).send('Not found');
-    }
-    const png = await QRCode.toBuffer(token, {
+    const t = await this.service.findPublic(token);
+    if (!t) return res.status(404).send('Not found');
+    const png = await QRCode.toBuffer(t.qrData ?? token, {
       errorCorrectionLevel: 'M',
       margin: 2,
       width: 600,
@@ -110,7 +109,7 @@ export class PublicTicketController {
   </head>
   <body>
     <main>
-      <h1>تذكرة دخول مجانية</h1>
+      <h1>${t?.offerTitle ? esc(t.offerTitle) : 'تذكرة دخول مجانية'}</h1>
       ${t?.name ? `<p>${esc(t.name)}</p>` : ''}
       ${t ? `<p>الفرع: ${esc(t.branchName)}</p>` : ''}
       ${until ? `<p>صالحة حتى: ${esc(until)}</p>` : ''}

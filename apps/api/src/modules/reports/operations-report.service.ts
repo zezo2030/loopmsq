@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { EncryptionService } from '../../utils/encryption.util';
-import { PAYMENTS_BASE_SQL } from './reports.service';
-import { PAID_STATUSES } from './financial-report';
+import { PAYMENT_CHANNEL_SQL, PAYMENTS_BASE_SQL } from './reports.service';
+import { KNOWN_METHODS, PAID_STATUSES } from './financial-report';
 import {
   countBy,
   CustomerRow,
@@ -17,6 +17,8 @@ export type OpsFilters = {
   to?: string;
   branchId?: string;
   kind?: string;
+  method?: string;
+  status?: string;
 };
 
 // shortcut: detail lists are capped; summaries still cover every row. Page them if exports need more.
@@ -40,7 +42,23 @@ function sql() {
     if (f.to) w.push(`${col} <= ${add(new Date(f.to))}`);
     return w;
   };
-  return { params, add, period };
+  /** Conditions for a payment channel expression. */
+  const channel = (expr: string, f: OpsFilters) => {
+    if (!f.method) return [];
+    return f.method === 'other'
+      ? [`NOT (${expr} = ANY(${add(KNOWN_METHODS)}))`]
+      : [`${expr} = ${add(f.method)}`];
+  };
+  /** Keeps orders with a payment `p` matching `link`, made with the chosen method. */
+  const paidWith = (link: string, f: OpsFilters) =>
+    f.method
+      ? [
+          `EXISTS (SELECT 1 FROM payments p WHERE (${link})
+             AND p.status::text = ANY(${add(PAID_STATUSES)})
+             AND ${all(channel(PAYMENT_CHANNEL_SQL, f))})`,
+        ]
+      : [];
+  return { params, add, period, channel, paidWith };
 }
 const all = (w: string[]) => (w.length ? w.join(' AND ') : 'true');
 const cap = <T>(rows: T[]) => ({
@@ -73,7 +91,12 @@ export class OperationsReportService {
       `x."userId" IS NOT NULL`,
     ];
     if (f.branchId) scope.push(`x."branchId" = ${q.add(f.branchId)}`);
-    const inPeriod = all(q.period('b."paidAt"', f));
+    // Filters sit here, not in the scope, so "new" still looks at the first order ever.
+    const inPeriod = all([
+      ...q.period('b."paidAt"', f),
+      ...q.channel('b.channel', f),
+      ...(f.status ? [`b.status = ${q.add(f.status)}`] : []),
+    ]);
     const rows: (CustomerRow & Record<string, unknown>)[] = await this.ds.query(
       `WITH b AS (
          SELECT x.*, ${collected('x')} AS kept, COALESCE(x.refs[2], x.refs[1]) AS "orderRef"
@@ -158,7 +181,12 @@ export class OperationsReportService {
   /** Subscriptions sold in the period, current active/scheduled counts and the renewal rate. */
   async subscriptions(f: OpsFilters) {
     const q = sql();
-    const branch = f.branchId ? `AND sp."branchId" = ${q.add(f.branchId)}` : '';
+    const w = [
+      ...(f.branchId ? [`sp."branchId" = ${q.add(f.branchId)}`] : []),
+      ...q.period('sp."createdAt"', f),
+      ...q.paidWith('p."subscriptionPurchaseId" = sp.id', f),
+      ...(f.status ? [`sp.status::text = ${q.add(f.status)}`] : []),
+    ];
     const rows: Record<string, unknown>[] = await this.ds.query(
       `SELECT sp.id, sp.status::text AS status, sp."createdAt", sp."startedAt", sp."endsAt",
          sp."totalHours", sp."remainingHours", COALESCE(pl.title, sp."planSnapshot"->>'title') AS plan,
@@ -167,22 +195,28 @@ export class OperationsReportService {
        LEFT JOIN subscription_plans pl ON pl.id = sp."subscriptionPlanId"
        LEFT JOIN users u ON u.id = sp."userId"
        LEFT JOIN branches br ON br.id = sp."branchId"
-       WHERE sp."paymentStatus" = 'completed' ${branch} AND ${all(q.period('sp."createdAt"', f))}
+       WHERE sp."paymentStatus" = 'completed' AND ${all(w)}
        ORDER BY sp."createdAt" DESC`,
       q.params,
     );
 
     const n = sql();
-    const nBranch = f.branchId ? `AND s."branchId" = ${n.add(f.branchId)}` : '';
+    const nw = [
+      ...(f.branchId ? [`s."branchId" = ${n.add(f.branchId)}`] : []),
+      ...n.paidWith('p."subscriptionPurchaseId" = s.id', f),
+    ];
     const now: { status: string; count: number }[] = await this.ds.query(
       `SELECT s.status::text AS status, COUNT(*)::int AS count FROM subscription_purchases s
-       WHERE s."paymentStatus" = 'completed' ${nBranch} GROUP BY 1`,
+       WHERE s."paymentStatus" = 'completed' AND ${all(nw)} GROUP BY 1`,
       n.params,
     );
 
     // Ended in the period (expired, used up, or past endsAt); renewed = the same customer bought another later.
     const r = sql();
-    const rBranch = f.branchId ? `AND s."branchId" = ${r.add(f.branchId)}` : '';
+    const rw = [
+      ...(f.branchId ? [`s."branchId" = ${r.add(f.branchId)}`] : []),
+      ...r.paidWith('p."subscriptionPurchaseId" = s.id', f),
+    ];
     const [renewal]: { ended: number; renewed: number }[] = await this.ds.query(
       `SELECT COUNT(*)::int AS ended,
          COUNT(*) FILTER (WHERE EXISTS (
@@ -192,7 +226,7 @@ export class OperationsReportService {
        FROM (
          SELECT s.*, CASE WHEN s.status = 'depleted' THEN s."updatedAt" ELSE s."endsAt" END AS "endedAt"
          FROM subscription_purchases s
-         WHERE s."paymentStatus" = 'completed' ${rBranch}
+         WHERE s."paymentStatus" = 'completed' AND ${all(rw)}
            AND (s.status IN ('expired', 'depleted') OR (s.status = 'active' AND s."endsAt" < now()))
        ) s
        WHERE ${all(r.period('s."endedAt"', f))}`,
@@ -248,6 +282,10 @@ export class OperationsReportService {
     const w = q.period('e."eventDate"', f);
     if (f.branchId) w.push(`e."branchId" = ${q.add(f.branchId)}`);
     if (f.kind) w.push(`e.kind = ${q.add(f.kind)}`);
+    if (f.status) w.push(`e.status = ${q.add(f.status)}`);
+    w.push(
+      ...q.paidWith('p."eventRequestId" = e.id OR p."tripRequestId" = e.id', f),
+    );
     const rows: (EventRow & Record<string, unknown>)[] = await this.ds.query(
       `SELECT e.*, br.name_ar AS "branchName" FROM (
          SELECT 'event' AS kind, er.id, er.type AS title, er."branchId", er."startTime" AS "eventDate",
@@ -304,7 +342,15 @@ export class OperationsReportService {
   /** Coupon usage by kind (regular, welcome, campaign, reward) and offer package sales. */
   async offers(f: OpsFilters) {
     const q = sql();
-    const rw = q.period('r."createdAt"', f);
+    const rw = [
+      ...q.period('r."createdAt"', f),
+      ...q.paidWith(
+        `p.id::text = r.reference OR p."offerBookingId" = ob.id
+          OR p."subscriptionPurchaseId" = sp.id OR p."eventRequestId" = er.id
+          OR p."tripRequestId" = tr.id OR p."giftOrderId" = g.id OR p."bookingId" = b.id`,
+        f,
+      ),
+    ];
     const branch = f.branchId ? q.add(f.branchId) : null;
     const kind = f.kind ? q.add(f.kind) : null;
     // A redemption's branch is its order's branch; the coupon's own branch is the fallback.
@@ -361,6 +407,8 @@ export class OperationsReportService {
     const o = sql();
     const ow = [
       `ob."paymentStatus" = 'completed'`,
+      `ob.metadata->>'ticketBatchId' IS NULL`, // free batch tickets are not sales
+      ...o.paidWith('p."offerBookingId" = ob.id', f),
       ...o.period('ob."createdAt"', f),
     ];
     if (f.branchId) ow.push(`ob."branchId" = ${o.add(f.branchId)}`);
@@ -392,6 +440,14 @@ export class OperationsReportService {
     const gw = [
       `g."paymentStatus" IN ('paid', 'refunded')`,
       ...q.period('g."createdAt"', f),
+      ...q.paidWith('p."giftOrderId" = g.id', f),
+      // Same status the report shows: a refunded order counts as refunded.
+      ...(f.status
+        ? [
+            `CASE WHEN g."paymentStatus" = 'refunded' THEN 'refunded'
+               ELSE g."giftStatus"::text END = ${q.add(f.status)}`,
+          ]
+        : []),
     ];
     if (f.branchId) gw.push(`g."branchId" = ${q.add(f.branchId)}`);
     const orders: Record<string, unknown>[] = await this.ds.query(
@@ -406,11 +462,16 @@ export class OperationsReportService {
     );
 
     const r = sql();
-    const rw = r.period('x."createdAt"', f);
+    const rw = [
+      ...r.period('x."createdAt"', f),
+      ...r.paidWith('p.id = x."paymentId"', f),
+      // Rewards have no order status, so a status filter shows gift orders only.
+      ...(f.status ? ['false'] : []),
+    ];
     if (f.branchId) rw.push(`x."branchId" = ${r.add(f.branchId)}`);
     const grants: Record<string, unknown>[] = await this.ds.query(
       `SELECT x.*, br.name_ar AS "branchName" FROM (
-         SELECT gr.id, gr.choice, gr."createdAt", gr."expiresAt", rr.name AS title, rr."rewardType",
+         SELECT gr.id, gr."paymentId", gr.choice, gr."createdAt", gr."expiresAt", rr.name AS title, rr."rewardType",
            u.name AS customer, gr."recipientName",
            COALESCE(b."branchId", (SELECT p."branchId" FROM (${PAYMENTS_BASE_SQL}) p WHERE p.id = gr."paymentId")) AS "branchId",
            (COALESCE(c."usageCount", 0) > 0 OR EXISTS (

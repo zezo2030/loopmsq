@@ -362,17 +362,30 @@ export class CampaignsService {
   }
 
   /**
-   * Bulk free tickets sent to a number before it had an account are held by
-   * the admin who issued them; hand them to the account that now owns it.
+   * Free tickets sent to a number before it had an account (batches and gifted
+   * rewards) are held by an admin; hand them to the account that now owns it.
    */
   private async linkBatchTickets(userId: string, plainPhone: string) {
     try {
       await this.dataSource.query(
         `WITH r AS (
            UPDATE ticket_batch_recipients SET "userId" = $1, "linkedAt" = now()
-            WHERE "phoneHash" = $2 AND "userId" IS NULL AND "bookingId" IS NOT NULL
-            RETURNING "bookingId")
-         UPDATE bookings b SET "userId" = $1 FROM r WHERE b.id = r."bookingId"`,
+            WHERE "phoneHash" = $2 AND "userId" IS NULL
+              AND ("bookingId" IS NOT NULL OR "offerTicketId" IS NOT NULL)
+            RETURNING "bookingId", "offerTicketId"),
+         g AS (
+           UPDATE reward_grants SET "recipientUserId" = $1
+            WHERE "recipientPhoneHash" = $2 AND "recipientUserId" IS NULL
+              AND "qrTokenHash" IS NOT NULL
+            RETURNING "bookingId"),
+         ot AS (
+           UPDATE offer_tickets t SET "userId" = $1 FROM r
+            WHERE t.id = r."offerTicketId" RETURNING t."offerBookingId"),
+         ob AS (
+           UPDATE offer_bookings o SET "userId" = $1 FROM ot
+            WHERE o.id = ot."offerBookingId")
+         UPDATE bookings SET "userId" = $1
+          WHERE id IN (SELECT "bookingId" FROM r UNION SELECT "bookingId" FROM g)`,
         [userId, hashCouponPhone(plainPhone)],
       );
     } catch (e) {

@@ -10,6 +10,7 @@ import { User } from '../../database/entities/user.entity';
 import { EncryptionService } from '../../utils/encryption.util';
 import { BookingsModule } from '../bookings/bookings.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { OfferBookingsModule } from '../offer-bookings/offer-bookings.module';
 import {
   PublicTicketController,
   TicketBatchesController,
@@ -26,6 +27,7 @@ import {
     BullModule.registerQueue({ name: TICKET_BATCH_QUEUE }),
     BookingsModule,
     NotificationsModule,
+    OfferBookingsModule,
   ],
   controllers: [TicketBatchesController, PublicTicketController],
   providers: [TicketBatchesService, TicketBatchesProcessor, EncryptionService],
