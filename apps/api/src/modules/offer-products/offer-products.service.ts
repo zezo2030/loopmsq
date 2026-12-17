@@ -20,6 +20,7 @@ import { Addon } from '../../database/entities/addon.entity';
 import { CreateOfferProductDto } from './dto/create-offer-product.dto';
 import { UpdateOfferProductDto } from './dto/update-offer-product.dto';
 import { AdminNotificationsService } from '../admin-notifications/admin-notifications.service';
+import { resolveBranchTargets } from '../../common/utils/branch-targets.util';
 
 @Injectable()
 export class OfferProductsService {
@@ -152,12 +153,12 @@ export class OfferProductsService {
     }
   }
 
-  async create(dto: CreateOfferProductDto): Promise<OfferProduct> {
+  async create(
+    dto: CreateOfferProductDto,
+  ): Promise<OfferProduct | OfferProduct[]> {
     this.validateOfferProduct(dto);
-    const includedAddOns = await this.normalizeOfferAddOns(
-      dto.branchId,
-      dto.includedAddOns,
-    );
+    const targets = resolveBranchTargets(dto);
+    const { branchIds, ...data } = dto;
     const ticketConfig = dto.ticketConfig
       ? {
           ...dto.ticketConfig,
@@ -166,23 +167,40 @@ export class OfferProductsService {
             (dto.ticketConfig.freeTicketCount || 0),
         }
       : undefined;
-    const offer = this.repo.create({
-      ...dto,
-      includedAddOns,
-      ticketConfig,
-    } as Partial<OfferProduct>);
-    const saved = await this.repo.save(offer);
-    await this.adminNotifications.notify({
-      type: 'OFFER_PRODUCT_CREATED',
-      severity: 'success',
-      title: 'منتج عرض جديد',
-      body: saved.title || 'عرض',
-      branchId: saved.branchId || null,
-      resourceType: 'offer_product',
-      resourceId: saved.id,
-      data: { offerCategory: saved.offerCategory },
+    // One independent copy per branch, add-ons resolved per branch; all or nothing
+    const saved = await this.repo.manager.transaction(async (manager) => {
+      const rows: OfferProduct[] = [];
+      for (const branchId of targets) {
+        const includedAddOns = await this.normalizeOfferAddOns(
+          branchId,
+          dto.includedAddOns,
+        );
+        const offer = this.repo.create({
+          ...data,
+          branchId,
+          includedAddOns,
+          ticketConfig,
+        } as Partial<OfferProduct>);
+        rows.push(await manager.save(offer));
+      }
+      return rows;
     });
-    return this.hydrateOfferAddOns(saved);
+    for (const offer of saved) {
+      await this.adminNotifications.notify({
+        type: 'OFFER_PRODUCT_CREATED',
+        severity: 'success',
+        title: 'منتج عرض جديد',
+        body: offer.title || 'عرض',
+        branchId: offer.branchId || null,
+        resourceType: 'offer_product',
+        resourceId: offer.id,
+        data: { offerCategory: offer.offerCategory },
+      });
+    }
+    const hydrated = await Promise.all(
+      saved.map((offer) => this.hydrateOfferAddOns(offer)),
+    );
+    return branchIds ? hydrated : hydrated[0];
   }
 
   async update(id: string, dto: UpdateOfferProductDto): Promise<OfferProduct> {

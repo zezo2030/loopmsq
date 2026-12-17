@@ -1,4 +1,7 @@
-import { PartialType } from '@nestjs/swagger';
+import { OmitType, PartialType } from '@nestjs/swagger';
 import { CreateOfferProductDto } from './create-offer-product.dto';
 
-export class UpdateOfferProductDto extends PartialType(CreateOfferProductDto) {}
+// Edits stay per branch: branchIds only applies to create
+export class UpdateOfferProductDto extends PartialType(
+  OmitType(CreateOfferProductDto, ['branchIds'] as const),
+) {}

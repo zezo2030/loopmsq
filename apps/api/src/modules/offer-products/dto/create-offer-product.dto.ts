@@ -11,6 +11,8 @@ import {
   IsDateString,
   MaxLength,
   Min,
+  ArrayNotEmpty,
+  ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
@@ -66,9 +68,25 @@ class IncludedAddOnDto {
 }
 
 export class CreateOfferProductDto {
-  @ApiProperty({ description: 'Branch ID', example: 'branch-uuid' })
+  @ApiProperty({
+    description: 'Branch ID (ignored when branchIds is given)',
+    example: 'branch-uuid',
+    required: false,
+  })
+  @ValidateIf((o: CreateOfferProductDto) => o.branchIds == null)
   @IsUUID()
-  branchId: string;
+  branchId?: string;
+
+  @ApiProperty({
+    description: 'Create one independent copy per branch',
+    type: [String],
+    required: false,
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsUUID('all', { each: true })
+  branchIds?: string[];
 
   @ApiProperty({ description: 'Offer title', example: 'Family Package' })
   @IsString()
