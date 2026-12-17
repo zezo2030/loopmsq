@@ -9,10 +9,12 @@ import { useLocation } from 'react-router-dom'
 import { useAuth } from '../../shared/auth'
 import { useTranslation } from 'react-i18next'
 import { formatDateTimeAr } from '../../utils/formatDateTimeDisplay'
+import BranchTargetsField from '../../components/BranchTargetsField'
 
 type Offer = {
   id: string
   branchId: string
+  branchIds?: string[]
   title: string
   description?: string | null
   discountType: 'percentage' | 'fixed' | 'bogo'
@@ -161,7 +163,7 @@ export default function Offers() {
           form.validateFields().then(values => {
             const isBogo = values.discountType === 'bogo'
             const body: Record<string, unknown> = {
-              branchId: enforcedBranchId || values.branchId,
+              ...(!editing && !isBranchMode ? { branchIds: values.branchIds } : { branchId: enforcedBranchId || values.branchId }),
               title: values.title,
               description: values.description || null,
               discountType: values.discountType,
@@ -180,7 +182,10 @@ export default function Offers() {
         }}
       >
         <Form form={form} layout="vertical" initialValues={{ discountType: 'percentage', isActive: true, buyCount: 1, freeCount: 1 }}>
-          {!isBranchMode && (
+          {!isBranchMode && !editing && (
+            <BranchTargetsField branches={branches} label={t('offers.branch')} placeholder={t('offers.select_branch')} />
+          )}
+          {!isBranchMode && editing && (
             <Form.Item name="branchId" label={t('offers.branch')} rules={[{ required: true }]}>
               <Select
                 placeholder={t('offers.select_branch')}

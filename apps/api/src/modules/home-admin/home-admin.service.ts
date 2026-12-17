@@ -8,6 +8,7 @@ import { Activity } from '../../database/entities/activity.entity';
 import { OrganizingBranch } from '../../database/entities/organizing-branch.entity';
 import { IntroVideo } from '../../database/entities/intro-video.entity';
 import { AdminNotificationsService } from '../admin-notifications/admin-notifications.service';
+import { resolveBranchTargets } from '../../common/utils/branch-targets.util';
 
 @Injectable()
 export class HomeAdminService {
@@ -73,35 +74,47 @@ export class HomeAdminService {
   async listOffersByBranch(branchId: string) {
     return this.listOffers({ branchId });
   }
-  async createOffer(dto: Partial<Offer>) {
-    if (!dto.branchId) {
-      throw new Error('branchId is required');
-    }
+  async createOffer(dto: Partial<Offer> & { branchIds?: string[] }) {
+    const { branchIds, ...data } = dto;
+    const targets = resolveBranchTargets(dto);
 
-    // Create offer linked to branch (halls are now merged into branches)
-    const entity = this.offerRepo.create({
-      ...dto,
+    // One independent copy per branch; all or nothing (halls are merged into branches)
+    const saved = await this.offerRepo.manager.transaction(async (manager) => {
+      const rows: Offer[] = [];
+      for (const branchId of targets) {
+        rows.push(
+          await manager.save(this.offerRepo.create({ ...data, branchId })),
+        );
+      }
+      return rows;
     });
-    const saved = await this.offerRepo.save(entity);
     await this.redis.del('home:v1');
-    await this.adminNotifications.notify({
-      type: 'OFFER_CREATED',
-      severity: 'success',
-      title: 'عرض جديد',
-      body: saved.title || 'عرض',
-      branchId: saved.branchId || null,
-      resourceType: 'offer',
-      resourceId: saved.id,
-      data: {
-        discountType: saved.discountType,
-        discountValue: saved.discountValue,
-      },
-    });
-    return saved;
+    for (const offer of saved) {
+      await this.adminNotifications.notify({
+        type: 'OFFER_CREATED',
+        severity: 'success',
+        title: 'عرض جديد',
+        body: offer.title || 'عرض',
+        branchId: offer.branchId || null,
+        resourceType: 'offer',
+        resourceId: offer.id,
+        data: {
+          discountType: offer.discountType,
+          discountValue: offer.discountValue,
+        },
+      });
+    }
+    return branchIds ? saved : saved[0];
   }
-  async updateOffer(id: string, dto: Partial<Offer>) {
+  async updateOffer(
+    id: string,
+    dto: Partial<Offer> & { branchIds?: string[] },
+  ) {
+    // Edits stay per branch; branchIds only applies to create
+    const data = { ...dto };
+    delete data.branchIds;
     // Update offer (halls are now merged into branches, no need for hallId)
-    const res = await this.offerRepo.update(id, dto as any);
+    const res = await this.offerRepo.update(id, data as any);
     await this.redis.del('home:v1');
     return res;
   }

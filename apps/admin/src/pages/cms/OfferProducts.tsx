@@ -9,6 +9,7 @@ import { useLocation } from 'react-router-dom'
 import { useAuth } from '../../shared/auth'
 import { useTranslation } from 'react-i18next'
 import { formatDateTimeAr } from '../../utils/formatDateTimeDisplay'
+import BranchTargetsField from '../../components/BranchTargetsField'
 
 type OfferProduct = {
   id: string
@@ -33,7 +34,8 @@ type OfferProduct = {
 }
 
 type CreateOfferProductDto = {
-  branchId: string
+  branchId?: string
+  branchIds?: string[]
   title: string
   description?: string
   imageUrl?: string
@@ -84,16 +86,27 @@ export default function OfferProducts() {
   const [editing, setEditing] = useState<OfferProduct | null>(null)
   const [form] = Form.useForm()
   const isOpenTime = Form.useWatch('isOpenTime', form)
-  const selectedBranchId = Form.useWatch('branchId', form) || enforcedBranchId || branchFilter
+  const selectedBranchIds: string[] = Form.useWatch('branchIds', form) || []
+  const watchedBranchId = Form.useWatch('branchId', form)
+  // Several branches: only global add-ons can be valid in every copy
+  const multiBranch = !editing && selectedBranchIds.length > 1
+  const selectedBranchId = (selectedBranchIds.length === 1 ? selectedBranchIds[0] : watchedBranchId) || enforcedBranchId || branchFilter
   const { data: branchAddons } = useQuery<any[]>({
     queryKey: ['branch-addons-for-offers', selectedBranchId],
-    enabled: !!selectedBranchId,
+    enabled: !!selectedBranchId && !multiBranch,
     queryFn: async () =>
       apiGet(`/content/branches/${selectedBranchId}/addons?scope=offer`),
   })
+  const { data: activeAddons } = useQuery<{ branchId: string | null; isActive: boolean; category?: string }[]>({
+    queryKey: ['active-addons-for-offers'],
+    enabled: multiBranch,
+    queryFn: async () => apiGet('/content/admin/addons?isActive=true'),
+  })
   const offerAddons = useMemo(
-    () => (branchAddons || []).filter((addon: any) => (addon.category || 'general') === 'offer'),
-    [branchAddons]
+    () => multiBranch
+      ? (activeAddons || []).filter((addon) => !addon.branchId && addon.isActive && addon.category === 'offer')
+      : (branchAddons || []).filter((addon: any) => (addon.category || 'general') === 'offer'),
+    [multiBranch, activeAddons, branchAddons]
   )
 
   const createMutation = useMutation({
@@ -306,7 +319,7 @@ export default function OfferProducts() {
           form.validateFields().then((values) => {
             const [start, end] = values.range || []
             const body: CreateOfferProductDto = {
-              branchId: enforcedBranchId || values.branchId,
+              ...(!editing && !isBranchMode ? { branchIds: values.branchIds } : { branchId: enforcedBranchId || values.branchId }),
               title: values.title,
               description: values.description || undefined,
               imageUrl: values.imageUrl || undefined,
@@ -340,7 +353,10 @@ export default function OfferProducts() {
           layout="vertical"
           initialValues={{ offerCategory: 'hour_based', isActive: true, canRepeatInSameOrder: true, isGiftable: false, currency: 'SAR', isOpenTime: false, bonusHours: 0, durationHours: 1 }}
         >
-          {!isBranchMode && (
+          {!isBranchMode && !editing && (
+            <BranchTargetsField branches={branches} label={t('offerProducts.branch')} placeholder={t('offerProducts.select_branch')} />
+          )}
+          {!isBranchMode && editing && (
             <Form.Item name="branchId" label={t('offerProducts.branch')} rules={[{ required: true }]}>
               <Select
                 placeholder={t('offerProducts.select_branch')}

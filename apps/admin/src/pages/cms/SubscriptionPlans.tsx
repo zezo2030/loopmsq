@@ -24,6 +24,7 @@ import { useAuth } from '../../shared/auth'
 import { useTranslation } from 'react-i18next'
 import { formatDateTimeAr } from '../../utils/formatDateTimeDisplay'
 import { UploadOutlined } from '@ant-design/icons'
+import BranchTargetsField from '../../components/BranchTargetsField'
 import type { UploadProps } from 'antd'
 
 type SubscriptionPlan = {
@@ -50,7 +51,8 @@ type SubscriptionPlan = {
 }
 
 type CreateSubscriptionPlanDto = {
-  branchId: string
+  branchId?: string
+  branchIds?: string[]
   title: string
   description?: string
   imageUrl?: string
@@ -381,7 +383,7 @@ export default function SubscriptionPlans() {
           form.validateFields().then((values) => {
             const [start, end] = values.range || []
             const body: CreateSubscriptionPlanDto = {
-              branchId: enforcedBranchId || values.branchId,
+              ...(!editing && !isBranchMode ? { branchIds: values.branchIds } : { branchId: enforcedBranchId || values.branchId }),
               title: values.title,
               description: values.description || undefined,
               imageUrl: values.imageUrl || undefined,
@@ -423,7 +425,10 @@ export default function SubscriptionPlans() {
             currency: 'SAR',
           }}
         >
-          {!isBranchMode && (
+          {!isBranchMode && !editing && (
+            <BranchTargetsField branches={branches} label={t('subscriptionPlans.branch')} placeholder={t('subscriptionPlans.select_branch')} />
+          )}
+          {!isBranchMode && editing && (
             <Form.Item name="branchId" label={t('subscriptionPlans.branch')} rules={[{ required: true }]}>
               <Select
                 placeholder={t('subscriptionPlans.select_branch')}
