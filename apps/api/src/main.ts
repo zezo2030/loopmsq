@@ -21,7 +21,8 @@ import { DataSource } from 'typeorm';
 import { logEnumColumnsInfo } from './utils/debug-typeorm-enums';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  // rawBody: the WhatsApp webhook verifies Meta's HMAC over the exact bytes.
+  const app = await NestFactory.create(AppModule, { rawBody: true });
   const configService = app.get(ConfigService);
   const logger = new Logger('Bootstrap');
 
@@ -65,6 +66,10 @@ async function bootstrap() {
   app.setGlobalPrefix(apiPrefix, {
     exclude: [
       { path: 'gift/claim', method: RequestMethod.GET },
+      { path: 'app', method: RequestMethod.GET },
+      { path: 'c/:code', method: RequestMethod.GET },
+      { path: 't/:token', method: RequestMethod.GET },
+      { path: 't/:token/qr.png', method: RequestMethod.GET },
       {
         path: '.well-known/apple-app-site-association',
         method: RequestMethod.GET,

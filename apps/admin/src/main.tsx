@@ -47,6 +47,9 @@ import OfferBookingsList from './pages/transactions/OfferBookingsList'
 import SubscriptionDetail from './pages/transactions/SubscriptionDetail'
 import OfferBookingDetail from './pages/transactions/OfferBookingDetail'
 import Loyalty from './pages/marketing/Loyalty'
+import WhatsAppCampaigns from './pages/marketing/WhatsAppCampaigns'
+import TicketBatches from './pages/marketing/TicketBatches'
+import Rewards from './pages/marketing/Rewards'
 import Referrals from './pages/marketing/Referrals'
 import WalletsList from './pages/finance/WalletsList'
 import Branches from './pages/content/Branches'
@@ -56,6 +59,8 @@ import PrivateEventAddons from './pages/content/PrivateEventAddons'
 import Reviews from './pages/feedback/Reviews'
 import Tickets from './pages/support/Tickets'
 import ReportsOverview from './pages/reports/Overview'
+import FinancialReport from './pages/reports/Financial'
+import OperationsReport from './pages/reports/Operations'
 import Settings from './pages/Settings'
 import Analytics from './Analytics'
 import MetaPixel from './MetaPixel'
@@ -141,6 +146,7 @@ const router = createBrowserRouter([
           { path: 'cms/offer-products', element: <OfferProducts /> },
           { path: 'cms/subscription-plans', element: <SubscriptionPlans /> },
           { path: 'cms/coupons', element: <Coupons /> },
+          { path: 'cms/welcome-offers', element: <Coupons welcome /> },
           { path: 'cms/packages', element: <Packages /> },
           { path: 'cms/activities', element: <Activities /> },
           { path: 'cms/organizing-branches', element: <OrganizingBranches /> },
@@ -166,12 +172,17 @@ const router = createBrowserRouter([
 
           // Marketing
           { path: 'marketing/loyalty', element: <Loyalty /> },
+          { path: 'marketing/whatsapp-campaigns', element: <WhatsAppCampaigns /> },
+          { path: 'marketing/ticket-batches', element: <TicketBatches /> },
+          { path: 'marketing/rewards', element: <Rewards /> },
           { path: 'marketing/referrals', element: <Referrals /> },
 
           // Feedback/Support/Reports
           { path: 'feedback/reviews', element: <Reviews /> },
           { path: 'support/tickets', element: <Tickets /> },
           { path: 'reports/overview', element: <ReportsOverview /> },
+          { path: 'reports/financial', element: <FinancialReport /> },
+          { path: 'reports/operations', element: <OperationsReport /> },
           { path: 'search', element: <SearchPage /> },
           { path: 'settings', element: <Settings /> },
           { path: '*', element: <NotFound /> },
@@ -196,6 +207,8 @@ const router = createBrowserRouter([
           { path: 'staff', element: <BranchStaff /> },
           { path: 'wallets', element: <RequireWalletAccess element={<WalletsList />} /> },
           { path: 'reports', element: <BranchReports /> },
+          { path: 'reports/financial', element: <FinancialReport branchMode /> },
+          { path: 'reports/operations', element: <OperationsReport branchMode /> },
           { path: '*', element: <NotFound /> },
         ],
       },

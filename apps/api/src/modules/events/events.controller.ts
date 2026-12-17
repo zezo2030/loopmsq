@@ -25,11 +25,10 @@ import { CancelEventRequestDto } from './dto/cancel-event-request.dto';
 import { Roles, UserRole } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
 
+/** Booking config guests can browse (prices, slots); requests stay behind JWT. */
 @ApiTags('events')
-@ApiBearerAuth()
-@UseGuards(AuthGuard('jwt'))
 @Controller('events')
-export class EventsController {
+export class EventsPublicController {
   constructor(private readonly eventsService: EventsService) {}
 
   @Get('config')
@@ -47,6 +46,14 @@ export class EventsController {
   ) {
     return this.eventsService.getPublicConfig(branchId, date);
   }
+}
+
+@ApiTags('events')
+@ApiBearerAuth()
+@UseGuards(AuthGuard('jwt'))
+@Controller('events')
+export class EventsController {
+  constructor(private readonly eventsService: EventsService) {}
 
   @Post('requests')
   @ApiOperation({ summary: 'Create event request' })
@@ -172,7 +179,9 @@ export class EventsController {
   @Post('requests/:id/cancel')
   @UseGuards(RolesGuard)
   @Roles(UserRole.ADMIN, UserRole.STAFF, UserRole.BRANCH_MANAGER)
-  @ApiOperation({ summary: 'Cancel private event request (staff/admin/branch)' })
+  @ApiOperation({
+    summary: 'Cancel private event request (staff/admin/branch)',
+  })
   cancel(
     @CurrentUser() user: any,
     @Param('id', ParseUUIDPipe) id: string,

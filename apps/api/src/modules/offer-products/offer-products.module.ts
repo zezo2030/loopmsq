@@ -2,7 +2,10 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { OfferProduct } from '../../database/entities/offer-product.entity';
 import { Addon } from '../../database/entities/addon.entity';
-import { OfferProductsController } from './offer-products.controller';
+import {
+  OfferProductsController,
+  OfferProductsPublicController,
+} from './offer-products.controller';
 import { OfferProductsService } from './offer-products.service';
 import { AdminNotificationsModule } from '../admin-notifications/admin-notifications.module';
 
@@ -11,7 +14,7 @@ import { AdminNotificationsModule } from '../admin-notifications/admin-notificat
     TypeOrmModule.forFeature([OfferProduct, Addon]),
     AdminNotificationsModule,
   ],
-  controllers: [OfferProductsController],
+  controllers: [OfferProductsPublicController, OfferProductsController],
   providers: [OfferProductsService],
   exports: [OfferProductsService],
 })

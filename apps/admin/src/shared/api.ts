@@ -69,6 +69,23 @@ export type WhatsAppConfigMasked = {
   whatsappAccessToken?: string
   whatsappPhoneNumberId?: string
   publicContactWhatsappPhone?: string
+  templates?: WhatsAppTemplates
+}
+
+export type WhatsAppTemplateKey = 'campaign' | 'ticket' | 'reward'
+export type WhatsAppTemplates = Partial<Record<WhatsAppTemplateKey, { name?: string; lang?: string }>>
+
+export type WhatsAppMessageRow = {
+  id: string
+  source: 'campaign' | 'ticket_batch' | 'reward' | 'test'
+  referenceId?: string | null
+  templateName: string
+  lang: string
+  status: 'queued' | 'sent' | 'delivered' | 'read' | 'failed'
+  phoneMasked?: string | null
+  attempts: number
+  error?: string | null
+  createdAt: string
 }
 
 export type OtpConfig = {
@@ -81,6 +98,11 @@ export type OtpConfig = {
 
 export type PrivateEventTermsConfig = {
   terms: string[]
+  maxPersons: number
+  includedPersons: number
+  extraPersonPrice: number
+  baseHallRentalPrice: number
+  depositPercentage: number
 }
 
 export type AppVersionConfig = {
@@ -98,7 +120,7 @@ export async function getWhatsAppConfig(): Promise<WhatsAppConfigMasked> {
   return apiGet('/admin/config/whatsapp')
 }
 
-export async function updateWhatsAppConfig(body: Partial<{ enabled: boolean; provider: 'whatsapp'; whatsappAccessToken: string; whatsappPhoneNumberId: string; publicContactWhatsappPhone: string }>): Promise<WhatsAppConfigMasked> {
+export async function updateWhatsAppConfig(body: Partial<{ enabled: boolean; provider: 'whatsapp'; whatsappAccessToken: string; whatsappPhoneNumberId: string; publicContactWhatsappPhone: string; templates: WhatsAppTemplates }>): Promise<WhatsAppConfigMasked> {
   return apiPut('/admin/config/whatsapp', body)
 }
 
@@ -116,6 +138,21 @@ export async function testGiftTemplate(body: {
   return apiPost('/admin/config/whatsapp/test-gift-template', body)
 }
 
+export async function testWhatsAppTemplate(body: {
+  to: string
+  name: string
+  lang: string
+  bodyParams?: string[]
+  headerImageUrl?: string
+  buttons?: { type: 'url' | 'copy_code'; index: number; value: string }[]
+}): Promise<{ id: string }> {
+  return apiPost('/admin/config/whatsapp/test-template', body)
+}
+
+export async function getWhatsAppMessages(limit = 20): Promise<{ items: WhatsAppMessageRow[]; total: number }> {
+  return apiGet(`/admin/config/whatsapp/messages?limit=${limit}`)
+}
+
 export async function getOtpConfig(): Promise<OtpConfig> {
   return apiGet('/admin/config/otp')
 }
@@ -128,7 +165,7 @@ export async function getPrivateEventTermsConfig(): Promise<PrivateEventTermsCon
   return apiGet('/admin/config/private-event-terms')
 }
 
-export async function updatePrivateEventTermsConfig(body: PrivateEventTermsConfig): Promise<PrivateEventTermsConfig> {
+export async function updatePrivateEventTermsConfig(body: Partial<PrivateEventTermsConfig>): Promise<PrivateEventTermsConfig> {
   return apiPut('/admin/config/private-event-terms', body)
 }
 

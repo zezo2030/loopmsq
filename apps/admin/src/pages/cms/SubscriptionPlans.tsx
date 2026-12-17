@@ -44,6 +44,7 @@ type SubscriptionPlan = {
   durationType: 'monthly' | 'quarterly' | 'yearly' | 'custom_months'
   durationMonths: number
   isGiftable: boolean
+  allowStacking?: boolean
   isActive: boolean
   startsAt?: string | null
   endsAt?: string | null
@@ -66,6 +67,7 @@ type CreateSubscriptionPlanDto = {
   durationType: 'monthly' | 'quarterly' | 'yearly' | 'custom_months'
   durationMonths: number
   isGiftable?: boolean
+  allowStacking?: boolean
   startsAt?: string | null
   endsAt?: string | null
 }
@@ -401,6 +403,7 @@ export default function SubscriptionPlans() {
               durationType: values.durationType,
               durationMonths: Number(values.durationMonths),
               isGiftable: values.isGiftable ?? false,
+              allowStacking: values.allowStacking ?? false,
               startsAt: start ? start.toISOString() : undefined,
               endsAt: end ? end.toISOString() : undefined,
             }
@@ -523,6 +526,14 @@ export default function SubscriptionPlans() {
           <Form.Item
             name="isGiftable"
             label={t('subscriptionPlans.giftable')}
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name="allowStacking"
+            label={t('subscriptionPlans.allow_stacking')}
+            tooltip={t('subscriptionPlans.allow_stacking_hint')}
             valuePropName="checked"
           >
             <Switch />

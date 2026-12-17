@@ -22,8 +22,10 @@ import { AdminNotificationsService } from '../admin-notifications/admin-notifica
 import { ContentService } from '../content/content.service';
 import { AdminConfigService } from '../admin-config/admin-config.service';
 import { CouponsService } from '../coupons/coupons.service';
+import type { CouponProductType } from '../../database/entities/coupon.entity';
 import { resolveEventTicketWindow } from '../../utils/event-ticket-window.util';
 import * as crypto from 'crypto';
+import { calculatePrivateEventPrice } from './private-event-pricing';
 
 type ResolvedEventAddon = {
   id: string;
@@ -41,9 +43,6 @@ type ResolvedEventAddon = {
 export class EventsService {
   private readonly logger = new Logger(EventsService.name);
 
-  private static readonly BASE_HALL_RENTAL_PRICE = 200;
-  private static readonly DEPOSIT_PERCENTAGE = 20;
-  private static readonly MAX_PERSONS = 7;
   private static readonly FIXED_DURATION_HOURS = 2;
   private static readonly TIME_SLOTS = [
     '16:00-18:00',
@@ -77,6 +76,7 @@ export class EventsService {
     amount: number,
     branchId?: string | null,
     userId?: string,
+    product?: { productType: CouponProductType; productId?: string | null },
   ): Promise<{ discount: number; finalAmount: number }> {
     if (!couponCode || !couponCode.trim() || amount <= 0) {
       return { discount: 0, finalAmount: amount };
@@ -84,6 +84,7 @@ export class EventsService {
     const preview = await this.couponsService.preview(couponCode.trim(), amount, {
       branchId: branchId || undefined,
       userId,
+      ...product,
     });
     if (!preview.valid) {
       throw new BadRequestException('Invalid or expired coupon code');
@@ -97,8 +98,7 @@ export class EventsService {
 
   async getPublicConfig(branchId?: string, date?: string) {
     const addOns = await this.getEventAddOnCatalog(branchId);
-    const privateEventTerms =
-      await this.adminConfigService.getPrivateEventTermsConfig();
+    const config = await this.adminConfigService.getPrivateEventTermsConfig();
     let timeSlots: string[] = [...EventsService.TIME_SLOTS];
     let bookedTimeSlots: string[] = [];
 
@@ -109,13 +109,15 @@ export class EventsService {
     }
 
     return {
-      baseHallRentalPrice: EventsService.BASE_HALL_RENTAL_PRICE,
-      depositPercentage: EventsService.DEPOSIT_PERCENTAGE,
-      maxPersons: EventsService.MAX_PERSONS,
+      baseHallRentalPrice: config.baseHallRentalPrice,
+      depositPercentage: config.depositPercentage,
+      maxPersons: config.maxPersons,
+      includedPersons: config.includedPersons,
+      extraPersonPrice: config.extraPersonPrice,
       durationHours: EventsService.FIXED_DURATION_HOURS,
       timeSlots,
       bookedTimeSlots,
-      terms: privateEventTerms.terms,
+      terms: config.terms,
       addOns,
     };
   }
@@ -247,46 +249,21 @@ export class EventsService {
     if (!dto.acceptedTerms) {
       throw new BadRequestException('Terms and conditions must be accepted');
     }
-    if (dto.persons > EventsService.MAX_PERSONS) {
-      throw new BadRequestException(
-        `Private event booking allows up to ${EventsService.MAX_PERSONS} persons only`,
-      );
-    }
-    if (
-      dto.durationHours !== EventsService.FIXED_DURATION_HOURS ||
-      !EventsService.TIME_SLOTS.includes(dto.selectedTimeSlot as any)
-    ) {
-      throw new BadRequestException('Invalid private event time slot');
-    }
-
     const { startTime, endTime } = this.buildSlotWindow(
       dto.startTime,
       dto.selectedTimeSlot,
     );
     await this.ensureNoConflict(dto.branchId, startTime, endTime);
 
-    const resolvedAddOns = await this.resolveSelectedAddOns(
-      dto.branchId,
-      dto.addOns,
-    );
-    const addOnsSubtotal = this.normalizeMoney(
-      resolvedAddOns.reduce(
-        (sum, item) => sum + Number(item.price) * Number(item.quantity),
-        0,
-      ),
-    );
-    const grossAmount = this.normalizeMoney(
-      EventsService.BASE_HALL_RENTAL_PRICE + addOnsSubtotal,
-    );
-    const { finalAmount: totalAmount } = await this.resolveCouponDiscount(
-      dto.couponCode,
+    const {
+      resolvedAddOns,
+      hallRentalPrice,
+      extraPersonsAmount,
+      addOnsSubtotal,
       grossAmount,
-      dto.branchId,
-      userId,
-    );
-    const depositAmount = this.normalizeMoney(
-      totalAmount * (EventsService.DEPOSIT_PERCENTAGE / 100),
-    );
+      totalAmount,
+      depositAmount,
+    } = await this.priceEventRequest(dto, userId);
     const remainingAmount =
       dto.paymentOption === 'deposit'
         ? this.normalizeMoney(totalAmount - depositAmount)
@@ -309,7 +286,8 @@ export class EventsService {
       acceptedTerms: true,
       status: EventRequestStatus.QUOTED,
       quotedPrice: totalAmount,
-      hallRentalPrice: EventsService.BASE_HALL_RENTAL_PRICE,
+      hallRentalPrice,
+      extraPersonsAmount,
       addOnsSubtotal,
       totalAmount,
       paymentOption: dto.paymentOption,
@@ -327,6 +305,7 @@ export class EventsService {
       amount: grossAmount,
       reference: saved.id,
       branchId: dto.branchId || undefined,
+      productType: 'event',
     });
 
     await this.adminNotifications.notify({
@@ -482,6 +461,7 @@ export class EventsService {
       decorated: req.decorated,
       notes: req.notes ?? null,
       hallRentalPrice: Number(req.hallRentalPrice ?? 0),
+      extraPersonsAmount: Number(req.extraPersonsAmount ?? 0),
       addOnsSubtotal: Number(req.addOnsSubtotal ?? 0),
       totalAmount: Number(req.totalAmount ?? req.quotedPrice ?? 0),
       depositAmount: Number(req.depositAmount ?? 0),
@@ -523,9 +503,13 @@ export class EventsService {
     const addOnsTotal = this.normalizeMoney(
       (req.addOns || []).reduce((s, a) => s + a.price * a.quantity, 0),
     );
-    const total = this.normalizeMoney(base + addOnsTotal);
+    const total = this.normalizeMoney(
+      base + Number(req.extraPersonsAmount ?? 0) + addOnsTotal,
+    );
+    const { depositPercentage } =
+      await this.adminConfigService.getPrivateEventTermsConfig();
     const depositAmount = this.normalizeMoney(
-      total * (EventsService.DEPOSIT_PERCENTAGE / 100),
+      total * (depositPercentage / 100),
     );
     const paymentOption = req.paymentOption === 'deposit' ? 'deposit' : 'full';
 
@@ -878,6 +862,63 @@ export class EventsService {
     return this.ticketRepo.find({
       where: { bookingId },
     });
+  }
+
+  /**
+   * Single source for private event pricing, shared by the create-request path
+   * and the pay-first payment intent. Add-on prices come from the catalog.
+   */
+  async priceEventRequest(
+    dto: {
+      branchId: string;
+      persons: number;
+      durationHours: number;
+      selectedTimeSlot: string;
+      addOns?: Array<{ id?: string; quantity?: number }> | null;
+      couponCode?: string | null;
+    },
+    userId?: string,
+  ) {
+    const config = await this.adminConfigService.getPrivateEventTermsConfig();
+    if (dto.persons > config.maxPersons) {
+      throw new BadRequestException(
+        `Private event booking allows up to ${config.maxPersons} persons only`,
+      );
+    }
+    if (
+      dto.durationHours !== EventsService.FIXED_DURATION_HOURS ||
+      !EventsService.TIME_SLOTS.includes(dto.selectedTimeSlot as any)
+    ) {
+      throw new BadRequestException('Invalid private event time slot');
+    }
+
+    const resolvedAddOns = await this.resolveSelectedAddOns(
+      dto.branchId,
+      dto.addOns,
+    );
+    const price = calculatePrivateEventPrice(
+      dto.persons,
+      resolvedAddOns.reduce(
+        (sum, item) => sum + Number(item.price) * Number(item.quantity),
+        0,
+      ),
+      config,
+    );
+    const { finalAmount: totalAmount } = await this.resolveCouponDiscount(
+      dto.couponCode,
+      price.grossAmount,
+      dto.branchId,
+      userId,
+      { productType: 'event' },
+    );
+    return {
+      ...price,
+      resolvedAddOns,
+      totalAmount,
+      depositAmount: this.normalizeMoney(
+        totalAmount * (config.depositPercentage / 100),
+      ),
+    };
   }
 
   private async getEventAddOnCatalog(branchId?: string) {

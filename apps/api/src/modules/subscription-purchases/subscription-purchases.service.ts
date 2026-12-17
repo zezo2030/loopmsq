@@ -3,6 +3,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
@@ -31,6 +32,7 @@ import { DeductHoursDto } from './dto/deduct-hours.dto';
 import { User } from '../../database/entities/user.entity';
 import { CloudinaryService } from '../../utils/cloudinary.service';
 import { CouponsService } from '../coupons/coupons.service';
+import type { CouponProductType } from '../../database/entities/coupon.entity';
 import { EncryptionService } from '../../utils/encryption.util';
 
 type PurchaseListFilters = {
@@ -83,6 +85,7 @@ export class SubscriptionPurchasesService {
     amount: number,
     branchId?: string | null,
     userId?: string,
+    product?: { productType: CouponProductType; productId?: string | null },
   ): Promise<{ discount: number; finalAmount: number }> {
     if (!couponCode || !couponCode.trim() || amount <= 0) {
       return { discount: 0, finalAmount: amount };
@@ -90,6 +93,7 @@ export class SubscriptionPurchasesService {
     const preview = await this.couponsService.preview(couponCode.trim(), amount, {
       branchId: branchId || undefined,
       userId,
+      ...product,
     });
     if (!preview.valid) {
       throw new BadRequestException('Invalid or expired coupon code');
@@ -185,6 +189,7 @@ export class SubscriptionPurchasesService {
         grossPrice,
         plan.branchId,
         userId,
+        { productType: 'subscription', productId: plan.id },
       );
 
     return {
@@ -289,6 +294,17 @@ export class SubscriptionPurchasesService {
     const holderName = trimmedHolderName || 'Gift recipient';
 
     const forceFree = options?.forceFree === true;
+    if (
+      !forceFree &&
+      !plan.allowStacking &&
+      (await this.findLiveActive(userId, plan.branchId, holderName)).length
+    ) {
+      throw new ConflictException({
+        code: 'ACTIVE_SUBSCRIPTION_EXISTS',
+        message:
+          'This holder already has an active subscription in this branch',
+      });
+    }
     const loyaltyStatus = await this.getSixthPurchaseLoyaltyStatus(
       userId,
       plan.branchId,
@@ -304,6 +320,7 @@ export class SubscriptionPurchasesService {
           grossPrice,
           plan.branchId,
           userId,
+          { productType: 'subscription', productId: plan.id },
         );
 
     // Admin free grants always create a fresh activated purchase; never reuse a
@@ -461,6 +478,8 @@ export class SubscriptionPurchasesService {
           amount: grossPrice,
           reference: savedPurchase.id,
           branchId: plan.branchId || undefined,
+          productType: 'subscription',
+          productId: plan.id,
         });
       }
 
@@ -529,12 +548,32 @@ export class SubscriptionPurchasesService {
       throw new NotFoundException('Subscription plan not found');
     }
 
+    const isAdminFreeGrant = purchase.metadata?.adminFreeGrant === true;
+    // Queue behind the holder's running subscription instead of overlapping it.
+    const schedule =
+      !isAdminFreeGrant &&
+      plan.allowStacking &&
+      (
+        await this.findLiveActive(
+          purchase.userId,
+          purchase.branchId,
+          purchase.holderName,
+          purchase.id,
+        )
+      ).length > 0;
+
     if (purchase.qrTokenHash && existingRawToken) {
       this.logger.log(
         `Purchase ${purchaseId} already has QR token - ensuring consistency`,
       );
       purchase.paymentStatus = 'completed' as any;
-      purchase.status = SubscriptionPurchaseStatus.ACTIVE;
+      purchase.status = schedule
+        ? SubscriptionPurchaseStatus.SCHEDULED
+        : SubscriptionPurchaseStatus.ACTIVE;
+      if (schedule) {
+        purchase.startedAt = null;
+        purchase.endsAt = null;
+      }
       await this.purchaseRepo.save(purchase);
       return;
     }
@@ -542,7 +581,6 @@ export class SubscriptionPurchasesService {
     const now = new Date();
     // Admin grants may carry an explicit validity window; paid purchases start
     // when payment is confirmed and follow the plan duration.
-    const isAdminFreeGrant = purchase.metadata?.adminFreeGrant === true;
     const grantedStart = purchase.metadata?.grantedStartedAt;
     const grantedEnd = purchase.metadata?.grantedEndsAt;
     const startedAt =
@@ -561,9 +599,11 @@ export class SubscriptionPurchasesService {
 
     try {
       purchase.paymentStatus = 'completed' as any;
-      purchase.status = SubscriptionPurchaseStatus.ACTIVE;
-      purchase.startedAt = startedAt;
-      purchase.endsAt = endsAt;
+      purchase.status = schedule
+        ? SubscriptionPurchaseStatus.SCHEDULED
+        : SubscriptionPurchaseStatus.ACTIVE;
+      purchase.startedAt = schedule ? null : startedAt;
+      purchase.endsAt = schedule ? null : endsAt;
       purchase.qrTokenHash = qrTokenHash;
 
       await queryRunner.manager.save(SubscriptionPurchase, purchase);
@@ -576,7 +616,9 @@ export class SubscriptionPurchasesService {
 
       await queryRunner.commitTransaction();
 
-      this.logger.log(`Subscription purchase ${purchaseId} confirmed`);
+      this.logger.log(
+        `Subscription purchase ${purchaseId} confirmed${schedule ? ' (scheduled)' : ''}`,
+      );
 
       await this.notificationsService.enqueue({
         type: 'SUBSCRIPTION_PURCHASE_SUCCESS',
@@ -739,6 +781,8 @@ export class SubscriptionPurchasesService {
     limit: number = 10,
     status?: SubscriptionPurchaseStatus,
   ) {
+    await this.activateDueScheduled(userId);
+
     const qb = this.purchaseRepo
       .createQueryBuilder('purchase')
       .where('purchase.userId = :userId', { userId });
@@ -905,6 +949,11 @@ export class SubscriptionPurchasesService {
     // Lazy expiration check
     await this.checkAndUpdateExpired(purchase);
 
+    // Scanning a waiting subscription starts it now.
+    const activatedFromSchedule =
+      purchase.status === SubscriptionPurchaseStatus.SCHEDULED &&
+      (await this.activateScheduled(purchase)) != null;
+
     // Calculate daily usage
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -930,6 +979,7 @@ export class SubscriptionPurchasesService {
       holderName: purchase.holderName,
       customerName: purchase.holderName || purchase.user?.name || 'User',
       holderImageUrl: purchase.holderImageUrl,
+      activatedFromSchedule,
       subscription: {
         id: purchase.id,
         holderName: purchase.holderName,
@@ -1081,6 +1131,16 @@ export class SubscriptionPurchasesService {
       );
 
       await queryRunner.commitTransaction();
+
+      if (purchase.status === SubscriptionPurchaseStatus.DEPLETED) {
+        await this.activateNextScheduled(
+          purchase.userId,
+          purchase.branchId,
+          purchase.holderName,
+        ).catch((e: Error) =>
+          this.logger.error(`Next scheduled activation failed: ${e.message}`),
+        );
+      }
 
       return {
         success: true,
@@ -1649,15 +1709,144 @@ export class SubscriptionPurchasesService {
    * Check and update expired status (lazy evaluation).
    */
   private async checkAndUpdateExpired(purchase: SubscriptionPurchase) {
+    if (await this.expireIfDue(purchase)) {
+      await this.activateNextScheduled(
+        purchase.userId,
+        purchase.branchId,
+        purchase.holderName,
+      );
+    }
+  }
+
+  private async expireIfDue(purchase: SubscriptionPurchase): Promise<boolean> {
     if (
       purchase.status === SubscriptionPurchaseStatus.ACTIVE &&
-      purchase.paymentStatus ===
-        SubscriptionPurchasePaymentStatus.COMPLETED &&
+      purchase.paymentStatus === SubscriptionPurchasePaymentStatus.COMPLETED &&
       purchase.endsAt &&
       new Date() > purchase.endsAt
     ) {
       purchase.status = SubscriptionPurchaseStatus.EXPIRED;
       await this.purchaseRepo.save(purchase);
+      return true;
     }
+    return false;
+  }
+
+  /** One queue per customer, branch and holder (a child), so siblings never block each other. */
+  private sameHolder(a?: string | null, b?: string | null): boolean {
+    return (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+  }
+
+  /** Paid, active and still in date subscriptions of this holder in the branch. */
+  private async findLiveActive(
+    userId: string,
+    branchId: string,
+    holderName: string | null,
+    excludeId?: string,
+  ): Promise<SubscriptionPurchase[]> {
+    const rows = await this.purchaseRepo.find({
+      where: {
+        userId,
+        branchId,
+        status: SubscriptionPurchaseStatus.ACTIVE,
+        paymentStatus: SubscriptionPurchasePaymentStatus.COMPLETED,
+      },
+    });
+    const now = new Date();
+    return rows.filter(
+      (r) =>
+        r.id !== excludeId &&
+        this.sameHolder(r.holderName, holderName) &&
+        !(r.endsAt && now > r.endsAt),
+    );
+  }
+
+  /** Starts a scheduled subscription now; null if another request already did. */
+  private async activateScheduled(
+    purchase: SubscriptionPurchase,
+  ): Promise<SubscriptionPurchase | null> {
+    const startedAt = new Date();
+    const months =
+      Number(
+        purchase.planSnapshot?.durationMonths ??
+          purchase.subscriptionPlan?.durationMonths,
+      ) || 1;
+    const endsAt = this.addCalendarMonths(startedAt, months);
+    const result = await this.purchaseRepo.update(
+      { id: purchase.id, status: SubscriptionPurchaseStatus.SCHEDULED },
+      { status: SubscriptionPurchaseStatus.ACTIVE, startedAt, endsAt },
+    );
+    if (!result.affected) return null;
+    Object.assign(purchase, {
+      status: SubscriptionPurchaseStatus.ACTIVE,
+      startedAt,
+      endsAt,
+    });
+    this.logger.log(`Scheduled subscription ${purchase.id} activated`);
+    return purchase;
+  }
+
+  /**
+   * When the holder has no running subscription left (expired or out of
+   * hours), the oldest scheduled one starts.
+   */
+  async activateNextScheduled(
+    userId: string,
+    branchId: string,
+    holderName: string | null,
+  ): Promise<SubscriptionPurchase | null> {
+    const group = (
+      await this.purchaseRepo.find({
+        where: [
+          { userId, branchId, status: SubscriptionPurchaseStatus.ACTIVE },
+          { userId, branchId, status: SubscriptionPurchaseStatus.SCHEDULED },
+        ],
+        order: { createdAt: 'ASC' },
+      })
+    ).filter(
+      (p) =>
+        this.sameHolder(p.holderName, holderName) &&
+        p.paymentStatus === SubscriptionPurchasePaymentStatus.COMPLETED,
+    );
+    const next = group.find(
+      (p) => p.status === SubscriptionPurchaseStatus.SCHEDULED,
+    );
+    if (!next) return null;
+    for (const p of group) await this.expireIfDue(p);
+    if (group.some((p) => p.status === SubscriptionPurchaseStatus.ACTIVE)) {
+      return null;
+    }
+    return this.activateScheduled(next);
+  }
+
+  /** Sweep (cron, or one user's list): start every queue whose head is due. */
+  async activateDueScheduled(userId?: string): Promise<number> {
+    const rows = await this.purchaseRepo.find({
+      where: {
+        status: SubscriptionPurchaseStatus.SCHEDULED,
+        ...(userId ? { userId } : {}),
+      },
+      select: { id: true, userId: true, branchId: true, holderName: true },
+      take: 500,
+    });
+    const seen = new Set<string>();
+    let activated = 0;
+    for (const r of rows) {
+      const key = `${r.userId}|${r.branchId}|${(r.holderName ?? '').trim().toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        if (
+          await this.activateNextScheduled(r.userId, r.branchId, r.holderName)
+        ) {
+          activated += 1;
+        }
+      } catch (e) {
+        this.logger.error(
+          `Scheduled activation failed for ${r.id}: ${(e as Error).message}`,
+        );
+      }
+    }
+    return activated;
   }
 }

@@ -163,6 +163,16 @@ export class CreateSubscriptionPlanDto {
   isGiftable?: boolean;
 
   @ApiProperty({
+    description:
+      'Allow buying while the same holder has an active subscription in the branch (queued as scheduled)',
+    required: false,
+    default: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  allowStacking?: boolean;
+
+  @ApiProperty({
     description: 'Whether the plan is active and visible to customers',
     example: true,
     required: false,

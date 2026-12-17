@@ -33,6 +33,7 @@ import { UpdateTripRequestDto } from './dto/update-trip-request.dto';
 import { ContentService } from '../content/content.service';
 import { QRCodeService } from '../../utils/qr-code.service';
 import { CouponsService } from '../coupons/coupons.service';
+import type { CouponProductType } from '../../database/entities/coupon.entity';
 
 type ResolvedTripAddOn = {
   id: string;
@@ -77,6 +78,7 @@ export class TripsService {
     amount: number,
     branchId?: string | null,
     userId?: string,
+    product?: { productType: CouponProductType; productId?: string | null },
   ): Promise<{ discount: number; finalAmount: number }> {
     if (!couponCode || !couponCode.trim() || amount <= 0) {
       return { discount: 0, finalAmount: amount };
@@ -84,6 +86,7 @@ export class TripsService {
     const preview = await this.couponsService.preview(couponCode.trim(), amount, {
       branchId: branchId || undefined,
       userId,
+      ...product,
     });
     if (!preview.valid) {
       throw new BadRequestException('Invalid or expired coupon code');
@@ -540,6 +543,7 @@ export class TripsService {
         pricing.totalAmount,
         dto.branchId,
         userId,
+        { productType: 'trip' },
       );
     const depositPercentage = this.getDepositPercentage(branch);
     const depositAmount = this.normalizeMoney(
@@ -591,6 +595,7 @@ export class TripsService {
       amount: pricing.totalAmount,
       reference: saved.id,
       branchId: dto.branchId || undefined,
+      productType: 'trip',
     });
 
     await this.adminNotifications.notify({
@@ -1345,6 +1350,7 @@ export class TripsService {
       pricing.totalAmount,
       branchId,
       userId,
+      { productType: 'trip' },
     );
     const priced = this.discountTripPricing(
       pricing,
@@ -1545,6 +1551,7 @@ export class TripsService {
         amount: basePricing.totalAmount,
         reference: saved.id,
         branchId: branchId || undefined,
+        productType: 'trip',
       });
     }
 

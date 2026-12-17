@@ -48,7 +48,7 @@ const { Text, Title } = Typography
 
 type SubscriptionRow = {
   id: string
-  status: 'active' | 'depleted' | 'expired' | 'cancelled'
+  status: 'active' | 'scheduled' | 'depleted' | 'expired' | 'cancelled'
   paymentStatus: 'pending' | 'completed' | 'failed'
   holderName: string | null
   holderImageUrl: string | null
@@ -401,8 +401,9 @@ export default function SubscriptionsList() {
         key: 'status',
         render: (_: unknown, row: SubscriptionRow) => (
           <Space direction="vertical" size={4}>
-            <Tag color={row.status === 'active' ? 'green' : row.status === 'expired' ? 'orange' : row.status === 'depleted' ? 'red' : 'default'}>
+            <Tag color={row.status === 'active' ? 'green' : row.status === 'expired' ? 'orange' : row.status === 'depleted' ? 'red' : row.status === 'scheduled' ? 'purple' : 'default'}>
               {row.status === 'active' && 'نشط'}
+              {row.status === 'scheduled' && 'مجدول'}
               {row.status === 'expired' && 'منتهي'}
               {row.status === 'depleted' && 'مستهلك'}
               {row.status === 'cancelled' && 'ملغي'}
@@ -499,6 +500,7 @@ export default function SubscriptionsList() {
                   onChange={setStatus}
                   options={[
                     { value: 'active', label: 'نشط' },
+                    { value: 'scheduled', label: 'مجدول' },
                     { value: 'expired', label: 'منتهي' },
                     { value: 'depleted', label: 'مستهلك' },
                     { value: 'cancelled', label: 'ملغي' },

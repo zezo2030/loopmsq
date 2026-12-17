@@ -68,3 +68,5 @@ export {
   type AdminNotificationType,
   type AdminNotificationSeverity,
 } from './admin-notification.entity';
+export { NotificationSendLog } from './notification-send-log.entity';
+export { WhatsAppMessage } from './whatsapp-message.entity';

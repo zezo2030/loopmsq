@@ -75,6 +75,10 @@ export class SubscriptionPlan {
   @Column({ type: 'boolean', default: false })
   isGiftable: boolean;
 
+  /** Can be bought while the holder already has an active one; it waits as scheduled. */
+  @Column({ type: 'boolean', default: false })
+  allowStacking: boolean;
+
   @Column({ type: 'boolean', default: true })
   isActive: boolean;
 

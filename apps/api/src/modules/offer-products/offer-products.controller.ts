@@ -23,23 +23,29 @@ import { UpdateOfferProductDto } from './dto/update-offer-product.dto';
 import { OfferCategory } from '../../database/entities/offer-product.entity';
 import { AdminGuard } from '../../common/guards/admin.guard';
 
+/** Catalog reads guests can browse; purchases stay behind JWT. */
 @ApiTags('offer-products')
 @Controller()
-@UseGuards(AuthGuard('jwt'))
-@ApiBearerAuth()
-export class OfferProductsController {
+export class OfferProductsPublicController {
   constructor(private readonly service: OfferProductsService) {}
 
   @Get('branches/:branchId/offer-products')
   @ApiOperation({ summary: 'List active offer products for a branch' })
   @ApiResponse({ status: 200, description: 'Offers retrieved successfully' })
-  @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'Branch not found' })
   async getBranchOfferProducts(
     @Param('branchId', ParseUUIDPipe) branchId: string,
   ) {
     return this.service.findActiveByBranch(branchId);
   }
+}
+
+@ApiTags('offer-products')
+@Controller()
+@UseGuards(AuthGuard('jwt'))
+@ApiBearerAuth()
+export class OfferProductsController {
+  constructor(private readonly service: OfferProductsService) {}
 
   @Get('admin/offer-products')
   @UseGuards(AdminGuard)

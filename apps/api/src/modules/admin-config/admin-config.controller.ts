@@ -1,9 +1,22 @@
-import { Body, Controller, Get, Post, Put, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  DefaultValuePipe,
+  Get,
+  ParseIntPipe,
+  Post,
+  Put,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthGuard } from '@nestjs/passport';
 import { AdminGuard } from '../../common/guards/admin.guard';
 import { AdminConfigService } from './admin-config.service';
 import { UpdateSmsConfigDto } from './dto/update-sms-config.dto';
+import { TestWhatsAppTemplateDto } from './dto/test-whatsapp-template.dto';
+import { NotificationsService } from '../notifications/notifications.service';
+import type { WhatsAppMessageSource } from '../../database/entities/whatsapp-message.entity';
 import { UpdateOtpConfigDto } from './dto/update-otp-config.dto';
 import { UpdatePrivateEventTermsDto } from './dto/update-private-event-terms.dto';
 import { UpdateAppVersionConfigDto } from './dto/update-app-version-config.dto';
@@ -13,7 +26,10 @@ import { UpdateAppVersionConfigDto } from './dto/update-app-version-config.dto';
 @UseGuards(AuthGuard('jwt'), AdminGuard)
 @Controller('admin/config')
 export class AdminConfigController {
-  constructor(private readonly service: AdminConfigService) {}
+  constructor(
+    private readonly service: AdminConfigService,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   @Get('sms')
   @ApiOperation({ summary: 'Get WhatsApp configuration (masked)' })
@@ -64,6 +80,30 @@ export class AdminConfigController {
     },
   ) {
     return this.service.testGiftTemplate(body);
+  }
+
+  @Post('whatsapp/test-template')
+  @ApiOperation({
+    summary: 'Send any approved WhatsApp template to one number',
+  })
+  async testWhatsAppTemplate(@Body() dto: TestWhatsAppTemplateDto) {
+    return this.service.testWhatsAppTemplate(dto);
+  }
+
+  @Get('whatsapp/messages')
+  @ApiOperation({ summary: 'WhatsApp template messages with their status' })
+  async listWhatsAppMessages(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
+    @Query('source') source?: WhatsAppMessageSource,
+    @Query('referenceId') referenceId?: string,
+  ) {
+    return this.notifications.listWhatsAppMessages({
+      page,
+      limit,
+      source,
+      referenceId,
+    });
   }
 
   @Get('otp')

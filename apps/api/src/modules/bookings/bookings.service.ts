@@ -108,6 +108,24 @@ export class BookingsService {
       where: { qrTokenHash },
       relations: ['booking', 'booking.branch', 'booking.user'],
     });
+    if (!ticket && !mappedHash) {
+      // Batch and gifted tickets sent over WhatsApp keep their own QR even after
+      // the app rotates the ticket's hash (see TicketsService.getTicketQR).
+      const [row]: { ticketId: string }[] = await this.dataSource.query(
+        `SELECT "ticketId" FROM ticket_batch_recipients
+          WHERE "qrTokenHash" = $1 AND "ticketId" IS NOT NULL
+         UNION ALL
+         SELECT "ticketId" FROM reward_grants
+          WHERE "qrTokenHash" = $1 AND "ticketId" IS NOT NULL`,
+        [qrTokenHash],
+      );
+      if (row) {
+        ticket = await this.ticketRepository.findOne({
+          where: { id: row.ticketId },
+          relations: ['booking', 'booking.branch', 'booking.user'],
+        });
+      }
+    }
     return ticket;
   }
 
@@ -905,6 +923,17 @@ export class BookingsService {
     // - The ticket becomes valid from the FIRST scan (validFrom = now)
     // - It remains valid for booking.durationHours from that moment
     const now = new Date();
+
+    // Bulk free tickets carry a last day to use them (ticket batches).
+    const expiresAt = ticket.booking?.metadata?.expiresAt;
+    if (typeof expiresAt === 'string' && now > new Date(expiresAt)) {
+      return {
+        success: false,
+        ticket,
+        booking: ticket.booking,
+        message: 'Ticket is expired',
+      };
+    }
 
     const isLoyaltyTicket =
       Boolean((ticket.metadata as any)?.isLoyaltyTicket) ||
@@ -1972,6 +2001,8 @@ export class BookingsService {
   async createFreeTicketForAdmin(
     adminId: string,
     dto: CreateFreeTicketAdminDto,
+    // Ticket batches send their own WhatsApp message and may set booking metadata.
+    opts: { notify?: boolean; metadata?: Record<string, unknown> } = {},
   ): Promise<{ booking: Booking; tickets: Ticket[] }> {
     // Verify target user exists
     const targetUser = await this.userRepository.findOne({
@@ -2019,6 +2050,7 @@ export class BookingsService {
         totalPrice: 0 as any, // Free ticket
         status: BookingStatus.CONFIRMED, // Directly confirmed for free tickets
         specialRequests: dto.notes || null,
+        metadata: opts.metadata ?? null,
       } as Partial<Booking>);
 
       const savedBooking = await queryRunner.manager.save(booking);
@@ -2044,12 +2076,14 @@ export class BookingsService {
       await this.redisService.invalidateUserBookingsListCache(dto.userId);
 
       // Send notification to user
-      await this.notifications.enqueue({
-        type: 'TICKETS_ISSUED',
-        to: { userId: dto.userId },
-        data: { bookingId: savedBooking.id, isFree: true },
-        channels: ['sms', 'push'],
-      });
+      if (opts.notify !== false) {
+        await this.notifications.enqueue({
+          type: 'TICKETS_ISSUED',
+          to: { userId: dto.userId },
+          data: { bookingId: savedBooking.id, isFree: true },
+          channels: ['sms', 'push'],
+        });
+      }
 
       // Realtime update
       this.realtime?.emitBookingUpdated(savedBooking.id, {

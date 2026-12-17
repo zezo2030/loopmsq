@@ -105,6 +105,10 @@ export class Payment {
   @Column({ type: 'json', nullable: true })
   gatewayResponse: any;
 
+  // Buyer's choices made before paying, e.g. { reward: { choice: 'gift', ... } }.
+  @Column({ type: 'jsonb', nullable: true })
+  metadata: Record<string, any> | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

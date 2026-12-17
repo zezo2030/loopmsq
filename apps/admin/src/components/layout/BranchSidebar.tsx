@@ -10,6 +10,8 @@ import {
   BadgeCheck,
   Users,
   BarChart3,
+  Receipt,
+  ClipboardList,
   Wallet,
   Gift,
   BookOpen,
@@ -30,6 +32,8 @@ const navItems = [
   { key: 'staff', href: '/branch/staff', labelKey: 'menu.staff', icon: Users },
   { key: 'wallets', href: '/branch/wallets', labelKey: 'menu.wallets', icon: Wallet, requiresWallets: true },
   { key: 'reports', href: '/branch/reports', labelKey: 'menu.reports', icon: BarChart3, requiresRevenue: true },
+  { key: 'reports-financial', href: '/branch/reports/financial', labelKey: 'menu.reports.financial', icon: Receipt, requiresRevenue: true },
+  { key: 'reports-operations', href: '/branch/reports/operations', labelKey: 'menu.reports.operations', icon: ClipboardList, requiresRevenue: true },
 ] as const
 
 export function BranchSidebar() {
