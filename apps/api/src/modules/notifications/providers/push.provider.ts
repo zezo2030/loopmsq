@@ -8,6 +8,10 @@ export type PushSendResult = {
   failureCount: number;
   /** Tokens FCM rejected permanently — safe to delete. */
   invalidTokens: string[];
+  /** Tokens that failed for a transient reason — worth sending again. */
+  retryTokens: string[];
+  /** First error message, for the send log. */
+  lastError?: string;
 };
 
 @Injectable()
@@ -161,13 +165,18 @@ export class PushProvider {
       successCount: 0,
       failureCount: 0,
       invalidTokens: [],
+      retryTokens: [],
     };
 
     if (!this.messaging) {
       this.logger.warn(
         `[PUSH] Firebase not initialized - skipping push notification to ${tokens.length} devices`,
       );
-      return empty;
+      return {
+        ...empty,
+        failureCount: tokens.length,
+        lastError: 'Firebase not initialized',
+      };
     }
 
     if (!tokens || tokens.length === 0) {
@@ -180,6 +189,7 @@ export class PushProvider {
       successCount: 0,
       failureCount: 0,
       invalidTokens: [],
+      retryTokens: [],
     };
 
     for (let i = 0; i < unique.length; i += PushProvider.MAX_TOKENS_PER_BATCH) {
@@ -210,13 +220,18 @@ export class PushProvider {
             this.logger.warn(
               `[PUSH] Failed to send to token ${i + idx}: ${messageText}`,
             );
+            result.lastError ??= `${code} ${messageText}`.trim().slice(0, 500);
             if (this.isDeadToken(code, messageText)) {
               result.invalidTokens.push(batch[idx]);
+            } else if (this.isTransient(code)) {
+              result.retryTokens.push(batch[idx]);
             }
           });
         }
       } catch (e) {
         result.failureCount += batch.length;
+        result.retryTokens.push(...batch);
+        result.lastError ??= String(e).slice(0, 500);
         this.logger.error(`FCM send failed: ${String(e)}`);
         if (e instanceof Error) {
           this.logger.error(`Error details: ${e.message}`);
@@ -235,6 +250,13 @@ export class PushProvider {
     }
 
     return result;
+  }
+
+  /** FCM/APNs hiccups that may succeed on a later attempt. */
+  private isTransient(code: string): boolean {
+    return /unavailable|internal-error|quota-exceeded|server-unavailable/i.test(
+      code,
+    );
   }
 
   /** FCM says the app was uninstalled or the token is malformed. */

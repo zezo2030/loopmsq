@@ -90,6 +90,9 @@ export class EventRequest {
   addOnsSubtotal: number | null;
 
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  extraPersonsAmount: number | null;
+
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
   totalAmount: number | null;
 
   @Column({ type: 'varchar', length: 20, nullable: true })

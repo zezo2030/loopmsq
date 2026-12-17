@@ -56,23 +56,29 @@ const planImageStorage = diskStorage({
   },
 });
 
+/** Catalog reads guests can browse; purchases stay behind JWT. */
 @ApiTags('subscription-plans')
 @Controller()
-@UseGuards(AuthGuard('jwt'))
-@ApiBearerAuth()
-export class SubscriptionPlansController {
+export class SubscriptionPlansPublicController {
   constructor(private readonly service: SubscriptionPlansService) {}
 
   @Get('branches/:branchId/subscription-plans')
   @ApiOperation({ summary: 'List active subscription plans for a branch' })
   @ApiResponse({ status: 200, description: 'Plans retrieved successfully' })
-  @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'Branch not found' })
   async getBranchSubscriptionPlans(
     @Param('branchId', ParseUUIDPipe) branchId: string,
   ) {
     return this.service.findActiveByBranch(branchId);
   }
+}
+
+@ApiTags('subscription-plans')
+@Controller()
+@UseGuards(AuthGuard('jwt'))
+@ApiBearerAuth()
+export class SubscriptionPlansController {
+  constructor(private readonly service: SubscriptionPlansService) {}
 
   @Get('admin/subscription-plans')
   @UseGuards(AdminGuard)

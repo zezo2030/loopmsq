@@ -4,6 +4,47 @@ import axios, { AxiosInstance } from 'axios';
 import { RedisService } from '../../../utils/redis.service';
 import { EncryptionService } from '../../../utils/encryption.util';
 
+export type WhatsAppTemplateKey = 'campaign' | 'ticket' | 'reward';
+export type WhatsAppTemplateRef = { name: string; lang: string };
+
+export const DEFAULT_WHATSAPP_TEMPLATES: Record<
+  WhatsAppTemplateKey,
+  WhatsAppTemplateRef
+> = {
+  campaign: { name: 'kinetic_app_campaign', lang: 'ar' },
+  ticket: { name: 'kinetic_free_ticket', lang: 'ar' },
+  reward: { name: 'kinetic_reward_gift', lang: 'ar' },
+};
+
+/** A template button parameter; `index` is the button's position in the approved template. */
+export type WhatsAppTemplateButton = {
+  type: 'url' | 'copy_code';
+  index: number;
+  value: string;
+};
+
+export type WhatsAppTemplateMessage = {
+  phone: string;
+  name: string;
+  lang: string;
+  bodyParams?: string[];
+  headerImageUrl?: string;
+  buttons?: WhatsAppTemplateButton[];
+};
+
+export type WhatsAppSendResult = {
+  success: boolean;
+  messageId?: string;
+  error?: string;
+  /** Worth retrying later (network, rate limit, Meta outage). */
+  transient?: boolean;
+};
+
+// Meta error codes that clear up on their own: throttling and temporary outages.
+const TRANSIENT_WHATSAPP_CODES = new Set([
+  1, 2, 4, 80007, 130429, 131000, 131016, 131056, 133004,
+]);
+
 @Injectable()
 export class WhatsAppProvider {
   private readonly logger = new Logger(WhatsAppProvider.name);
@@ -268,7 +309,9 @@ export class WhatsAppProvider {
     const templateName = this.getGiftTemplateName();
     const languageCandidates = this.getGiftTemplateLanguageCandidates(lang);
     const fallbackSenderName =
-      lang === 'ar' ? '\u0623\u062d\u062f \u0623\u062d\u0628\u0627\u0626\u0643' : 'A loved one';
+      lang === 'ar'
+        ? '\u0623\u062d\u062f \u0623\u062d\u0628\u0627\u0626\u0643'
+        : 'A loved one';
 
     for (const languageCode of languageCandidates) {
       const templatePayload = {
@@ -282,7 +325,10 @@ export class WhatsAppProvider {
             {
               type: 'body',
               parameters: [
-                { type: 'text', text: payload.senderName || fallbackSenderName },
+                {
+                  type: 'text',
+                  text: payload.senderName || fallbackSenderName,
+                },
                 { type: 'text', text: payload.productTitle },
                 { type: 'text', text: payload.branchName },
                 { type: 'text', text: payload.claimUrl },
@@ -333,5 +379,118 @@ export class WhatsAppProvider {
       success: false,
       error: `Template "${templateName}" exhausted all language candidates`,
     };
+  }
+
+  /** Template names/languages from the admin WhatsApp settings, with built-in defaults. */
+  async getTemplateSettings(): Promise<
+    Record<WhatsAppTemplateKey, WhatsAppTemplateRef>
+  > {
+    let saved: Partial<
+      Record<WhatsAppTemplateKey, Partial<WhatsAppTemplateRef>>
+    > = {};
+    try {
+      const cfg = (await this.redis.get('config:sms')) as {
+        templates?: typeof saved;
+      } | null;
+      saved = cfg?.templates ?? {};
+    } catch (e) {
+      this.logger.warn(`Failed to read WhatsApp templates: ${String(e)}`);
+    }
+    const out = {} as Record<WhatsAppTemplateKey, WhatsAppTemplateRef>;
+    for (const key of Object.keys(
+      DEFAULT_WHATSAPP_TEMPLATES,
+    ) as WhatsAppTemplateKey[]) {
+      out[key] = {
+        name: saved[key]?.name?.trim() || DEFAULT_WHATSAPP_TEMPLATES[key].name,
+        lang: saved[key]?.lang?.trim() || DEFAULT_WHATSAPP_TEMPLATES[key].lang,
+      };
+    }
+    return out;
+  }
+
+  /** Sends any approved template in exactly the given language; never throws. */
+  async sendTemplate(
+    msg: WhatsAppTemplateMessage,
+  ): Promise<WhatsAppSendResult> {
+    await this.loadConfig();
+    if (!this.http || !this.phoneNumberId) {
+      return { success: false, error: 'WHATSAPP_NOT_CONFIGURED' };
+    }
+
+    const components: Record<string, unknown>[] = [];
+    if (msg.headerImageUrl) {
+      components.push({
+        type: 'header',
+        parameters: [{ type: 'image', image: { link: msg.headerImageUrl } }],
+      });
+    }
+    if (msg.bodyParams?.length) {
+      components.push({
+        type: 'body',
+        parameters: msg.bodyParams.map((text) => ({ type: 'text', text })),
+      });
+    }
+    for (const b of msg.buttons ?? []) {
+      components.push({
+        type: 'button',
+        sub_type: b.type,
+        index: String(b.index),
+        parameters: [
+          b.type === 'copy_code'
+            ? { type: 'coupon_code', coupon_code: b.value }
+            : { type: 'text', text: b.value },
+        ],
+      });
+    }
+
+    try {
+      const response = await this.http.post<{
+        messages?: { id: string }[];
+      }>('/messages', {
+        messaging_product: 'whatsapp',
+        to: msg.phone.replace(/\D/g, ''),
+        type: 'template',
+        template: {
+          name: msg.name,
+          language: { code: msg.lang },
+          ...(components.length ? { components } : {}),
+        },
+      });
+      return { success: true, messageId: response.data?.messages?.[0]?.id };
+    } catch (caught: unknown) {
+      const e = caught as {
+        message?: string;
+        response?: {
+          status?: number;
+          data?: {
+            error?: {
+              code?: number;
+              message?: string;
+              error_data?: { details?: string };
+            };
+          };
+        };
+      };
+      const err = e.response?.data?.error;
+      const status = e.response?.status;
+      const code = err?.code;
+      const details = err?.error_data?.details;
+      const error = [
+        code ? `(${code})` : null,
+        err?.message || e?.message || String(caught),
+        details,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .slice(0, 500);
+      const transient =
+        !e.response ||
+        (status !== undefined && status >= 500) ||
+        (code !== undefined && TRANSIENT_WHATSAPP_CODES.has(code));
+      this.logger.warn(
+        `WhatsApp template "${msg.name}" (${msg.lang}) failed: ${error}`,
+      );
+      return { success: false, error, transient };
+    }
   }
 }

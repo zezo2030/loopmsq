@@ -35,6 +35,7 @@ import { OfferBookingsService } from '../offer-bookings/offer-bookings.service';
 import { SubscriptionPurchasesService } from '../subscription-purchases/subscription-purchases.service';
 import { WalletService } from '../wallet/wallet.service';
 import { TripsService } from '../trips/trips.service';
+import { EventsService } from '../events/events.service';
 import { PaymentsService } from './payments.service';
 
 describe('PaymentsService', () => {
@@ -44,6 +45,7 @@ describe('PaymentsService', () => {
   let moyasarService: { retrievePayment: jest.Mock };
   let qrCodeServiceMock: {
     generateOfferTicketToken: jest.Mock;
+    generateSubscriptionToken: jest.Mock;
     hashToken: jest.Mock;
   };
   let queryRunner: {
@@ -115,6 +117,23 @@ describe('PaymentsService', () => {
     insertSchoolTripFromPayFirstConfirmation: jest.fn(),
   };
 
+  const couponsMock = {
+    preview: jest.fn(),
+    redeem: jest.fn(async () => ({ discountAmount: 0, finalAmount: 0 })),
+  };
+
+  const subscriptionPurchasesMock = {
+    getQuote: jest.fn(),
+  };
+
+  /** Parse the deferred flow context stored on the created pending payment. */
+  const createdPaymentContext = () => {
+    const call = queryRunner.manager.create.mock.calls.find(
+      ([entity]) => entity === Payment,
+    );
+    return JSON.parse(call[1].webhookData);
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
 
@@ -146,6 +165,9 @@ describe('PaymentsService', () => {
       generateOfferTicketToken: jest
         .fn()
         .mockImplementation((value: string) => `token:${value}`),
+      generateSubscriptionToken: jest
+        .fn()
+        .mockImplementation((value: string) => `sub-token:${value}`),
       hashToken: jest
         .fn()
         .mockImplementation((value: string) => `hash:${value}`),
@@ -168,10 +190,14 @@ describe('PaymentsService', () => {
         { provide: WalletService, useValue: {} },
         { provide: QRCodeService, useValue: qrCodeServiceMock },
         { provide: OfferBookingsService, useValue: {} },
-        { provide: SubscriptionPurchasesService, useValue: {} },
+        {
+          provide: SubscriptionPurchasesService,
+          useValue: subscriptionPurchasesMock,
+        },
         { provide: TripsService, useValue: tripsServiceMock },
+        { provide: EventsService, useValue: { priceEventRequest: jest.fn() } },
         { provide: GiftOrdersService, useValue: {} },
-        { provide: CouponsService, useValue: {} },
+        { provide: CouponsService, useValue: couponsMock },
         { provide: InvoiceQueueService, useValue: { enqueue: jest.fn(async () => undefined) } },
         {
           provide: ReferralsService,
@@ -377,6 +403,218 @@ describe('PaymentsService', () => {
         qrTokenHash: 'hash:token:ticket-1',
       }),
     );
+  });
+
+  describe('pay-first coupons and subscription guard', () => {
+    const offer = {
+      id: 'offer-1',
+      branchId: 'branch-1',
+      title: 'Ticket',
+      offerCategory: OfferCategory.TICKET_BASED,
+      ticketConfig: null,
+      hoursConfig: null,
+      includedAddOns: [{ addonId: 'meal', name: 'Meal', price: 25 }],
+      price: 100,
+      currency: 'SAR',
+      isActive: true,
+      canRepeatInSameOrder: true,
+    } as unknown as OfferProduct;
+
+    const useRepos = (repos: Map<unknown, unknown>) =>
+      ((service as any).dataSource.getRepository as jest.Mock).mockImplementation(
+        (entity: unknown) => repos.get(entity) ?? {},
+      );
+
+    it('charges the coupon-discounted amount for an offer-product intent', async () => {
+      useRepos(new Map([[OfferProduct, { findOne: jest.fn(async () => offer) }]]));
+      couponsMock.preview.mockResolvedValue({
+        valid: true,
+        discountAmount: 30,
+        finalAmount: 120,
+      });
+
+      const res = await service.createIntent('user-1', {
+        offerProductId: 'offer-1',
+        acceptedTerms: true,
+        addOns: [{ id: 'meal', quantity: 2 }],
+        couponCode: ' SAVE30 ',
+        method: PaymentMethod.CREDIT_CARD,
+      });
+
+      expect(couponsMock.preview).toHaveBeenCalledWith('SAVE30', 150, {
+        branchId: 'branch-1',
+        userId: 'user-1',
+        productType: 'ticket',
+        productId: 'offer-1',
+      });
+      expect(res.amount).toBe(120);
+      expect(createdPaymentContext()).toMatchObject({
+        couponCode: 'SAVE30',
+        couponDiscount: 30,
+      });
+    });
+
+    it('rejects a ticket offer intent before payment when the per-user coupon limit is used up', async () => {
+      useRepos(new Map([[OfferProduct, { findOne: jest.fn(async () => offer) }]]));
+      couponsMock.preview.mockResolvedValue({
+        valid: false,
+        reason: 'USER_LIMIT_REACHED',
+      });
+
+      await expect(
+        service.createIntent('user-1', {
+          offerProductId: 'offer-1',
+          acceptedTerms: true,
+          couponCode: 'ONCE',
+          method: PaymentMethod.CREDIT_CARD,
+        }),
+      ).rejects.toThrow('Invalid or expired coupon code');
+      expect(queryRunner.manager.create).not.toHaveBeenCalled();
+    });
+
+    it('redeems the coupon after payment and stores the discounted offer total', async () => {
+      const bookingRepo = {
+        findOne: jest.fn(async () => null),
+        create: jest.fn((data) => data),
+        save: jest.fn(async (b) => ({ id: 'offer-booking-1', ...b })),
+      };
+      const ticketRepo = {
+        create: jest.fn((data) => data),
+        save: jest.fn(async (t) => ({ id: 'ticket-1', ...t })),
+      };
+      const manager = {
+        getRepository: jest.fn((entity) => {
+          if (entity === OfferProduct)
+            return { findOne: jest.fn(async () => offer) };
+          if (entity === OfferBooking) return bookingRepo;
+          return ticketRepo;
+        }),
+      };
+
+      await (service as any).createOfferBookingAfterPayment(
+        { manager },
+        'user-1',
+        {
+          offerProductId: 'offer-1',
+          acceptedTerms: true,
+          addOns: [],
+          couponCode: 'ONCE',
+          couponDiscount: 30,
+        },
+      );
+
+      expect(bookingRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({ totalPrice: 70 }),
+      );
+      expect(couponsMock.redeem).toHaveBeenCalledWith(
+        {
+          code: 'ONCE',
+          userId: 'user-1',
+          amount: 100,
+          reference: 'offer-booking-1',
+          branchId: 'branch-1',
+          productType: 'ticket',
+          productId: 'offer-1',
+        },
+        manager,
+      );
+    });
+
+    const plan = {
+      id: 'plan-1',
+      branchId: 'branch-1',
+      price: 299,
+      currency: 'SAR',
+      isActive: true,
+      durationMonths: 1,
+      totalHours: 10,
+      dailyHoursLimit: null,
+    } as unknown as SubscriptionPlan;
+
+    it('rejects a subscription-plan intent before payment when an active subscription exists', async () => {
+      useRepos(
+        new Map<unknown, unknown>([
+          [SubscriptionPlan, { findOne: jest.fn(async () => plan) }],
+          [
+            SubscriptionPurchase,
+            { findOne: jest.fn(async () => ({ id: 'active-sub' })) },
+          ],
+        ]),
+      );
+
+      await expect(
+        service.createIntent('user-1', {
+          subscriptionPlanId: 'plan-1',
+          acceptedTerms: true,
+          method: PaymentMethod.CREDIT_CARD,
+        }),
+      ).rejects.toThrow('User already has an active subscription in this branch');
+      expect(subscriptionPurchasesMock.getQuote).not.toHaveBeenCalled();
+      expect(queryRunner.manager.create).not.toHaveBeenCalled();
+    });
+
+    it('charges the coupon quote for a subscription-plan intent and redeems it after payment', async () => {
+      useRepos(
+        new Map<unknown, unknown>([
+          [SubscriptionPlan, { findOne: jest.fn(async () => plan) }],
+          [SubscriptionPurchase, { findOne: jest.fn(async () => null) }],
+        ]),
+      );
+      subscriptionPurchasesMock.getQuote.mockResolvedValue({
+        totalPrice: 239,
+        couponCode: 'SUB60',
+        couponDiscount: 60,
+        loyalty: null,
+      });
+
+      const res = await service.createIntent('user-1', {
+        subscriptionPlanId: 'plan-1',
+        acceptedTerms: true,
+        couponCode: 'SUB60',
+        method: PaymentMethod.CREDIT_CARD,
+      });
+
+      expect(subscriptionPurchasesMock.getQuote).toHaveBeenCalledWith('user-1', {
+        subscriptionPlanId: 'plan-1',
+        couponCode: 'SUB60',
+      });
+      expect(res.amount).toBe(239);
+      const context = createdPaymentContext();
+      expect(context).toMatchObject({
+        couponCode: 'SUB60',
+        couponGrossAmount: 299,
+      });
+
+      const purchaseRepo = {
+        create: jest.fn((data) => data),
+        save: jest.fn(async (p) => ({ id: 'purchase-1', ...p })),
+      };
+      const manager = {
+        getRepository: jest.fn((entity) =>
+          entity === SubscriptionPlan
+            ? { findOne: jest.fn(async () => plan) }
+            : purchaseRepo,
+        ),
+      };
+      await (service as any).createSubscriptionPurchaseAfterPayment(
+        { manager },
+        'user-1',
+        context,
+      );
+
+      expect(couponsMock.redeem).toHaveBeenCalledWith(
+        {
+          code: 'SUB60',
+          userId: 'user-1',
+          amount: 299,
+          reference: 'purchase-1',
+          branchId: 'branch-1',
+          productType: 'subscription',
+          productId: 'plan-1',
+        },
+        manager,
+      );
+    });
   });
 
   it('confirms a booking payment after verifying the external Moyasar payment', async () => {

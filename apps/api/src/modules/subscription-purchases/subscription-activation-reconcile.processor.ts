@@ -68,4 +68,13 @@ export class SubscriptionActivationReconcileProcessor {
       `Paid-but-pending subscriptions: ${activated}/${stuck.length} activated`,
     );
   }
+
+  /** Starts scheduled subscriptions whose holder's running one ended or ran out. */
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  async activateDueScheduledSubscriptions(): Promise<void> {
+    const activated = await this.purchasesService.activateDueScheduled();
+    if (activated) {
+      this.logger.log(`Scheduled subscriptions activated: ${activated}`);
+    }
+  }
 }

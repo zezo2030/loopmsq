@@ -22,6 +22,8 @@ import { CreateCouponDto } from './dto/create-coupon.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
 import { AuthGuard } from '@nestjs/passport';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { OptionalJwtAuthGuard } from '../../common/guards/optional-jwt.guard';
+import type { CouponProductType } from '../../database/entities/coupon.entity';
 
 @ApiTags('admin/coupons')
 @Controller()
@@ -71,7 +73,8 @@ export class CouponsController {
       if (body.branchId && body.branchId !== me.branchId) {
         throw new ForbiddenException('Not allowed for other branches');
       }
-      (body as any).branchId = me.branchId;
+      body.branchId = me.branchId;
+      body.branchIds = [me.branchId];
     }
     return this.coupons.create({
       ...body,
@@ -91,7 +94,8 @@ export class CouponsController {
   ) {
     await this.assertCanManage(id, me);
     if (me?.roles?.includes(UserRole.BRANCH_MANAGER)) {
-      (body as any).branchId = me.branchId as any;
+      body.branchId = me.branchId;
+      body.branchIds = me.branchId ? [me.branchId] : null;
     }
     return this.coupons.update(id, {
       ...body,
@@ -109,9 +113,10 @@ export class CouponsController {
     return this.coupons.remove(id);
   }
 
-  // Public preview
+  // Public preview. Signed-in callers also get per-user and audience checks.
   @Post('coupons/preview')
   @HttpCode(HttpStatus.OK)
+  @UseGuards(OptionalJwtAuthGuard)
   preview(
     @Body()
     body: {
@@ -119,11 +124,37 @@ export class CouponsController {
       amount: number;
       branchId?: string;
       hallId?: string | null;
+      productType?: CouponProductType;
+      productId?: string;
     },
+    @CurrentUser() me?: User | null,
   ) {
     return this.coupons.preview(body.code, body.amount, {
       branchId: body.branchId,
       hallId: null, // No longer used
+      userId: me?.id,
+      productType: body.productType,
+      productId: body.productId,
+    });
+  }
+
+  // Best auto-apply discount for a purchase; a visitor counts as a new customer.
+  @Get('coupons/applicable')
+  @UseGuards(OptionalJwtAuthGuard)
+  applicable(
+    @Query('branchId') branchId?: string,
+    @Query('productType') productType?: CouponProductType,
+    @Query('productId') productId?: string,
+    @Query('amount') amount?: string,
+    @CurrentUser() me?: User | null,
+  ) {
+    const parsed = amount != null && amount !== '' ? Number(amount) : undefined;
+    return this.coupons.applicable({
+      branchId,
+      productType,
+      productId,
+      userId: me?.id,
+      amount: Number.isFinite(parsed) ? parsed : undefined,
     });
   }
 }

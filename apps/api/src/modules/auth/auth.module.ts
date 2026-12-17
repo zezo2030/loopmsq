@@ -12,6 +12,7 @@ import { RedisService } from '../../utils/redis.service';
 import { EncryptionService } from '../../utils/encryption.util';
 import { getJwtConfig } from '../../config/jwt.config';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { CouponsModule } from '../coupons/coupons.module';
 
 @Module({
   imports: [
@@ -23,6 +24,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
       inject: [ConfigService],
     }),
     NotificationsModule,
+    CouponsModule,
   ],
   controllers: [AuthController],
   providers: [AuthService, JwtStrategy, RedisService, EncryptionService],

@@ -17,9 +17,26 @@ type Coupon = {
   startsAt?: string | null
   endsAt?: string | null
   isActive: boolean
+  branchIds?: string[] | null
+  productTypes?: string[] | null
+  productIds?: string[] | null
+  audience?: 'all' | 'new_customer' | 'phone_list' | 'user'
+  targetUserId?: string | null
+  autoApply?: boolean
+  kind?: 'regular' | 'welcome' | 'campaign' | 'reward'
+  minOrderAmount?: number | null
+  usageLimit?: number | null
+  perUserLimit?: number | null
 }
 
-export default function Coupons() {
+const PRODUCT_TYPES = ['ticket', 'offer', 'subscription', 'event', 'trip']
+const AUDIENCES = ['all', 'new_customer', 'phone_list', 'user']
+const KINDS = ['regular', 'welcome', 'campaign', 'reward']
+type NamedProduct = { id: string; title: string }
+type OfferLists = { offers?: NamedProduct[]; ticketOffers?: NamedProduct[]; hoursOffers?: NamedProduct[] }
+
+// welcome=true: the «Welcome offers» page, auto-applied coupons for new customers only.
+export default function Coupons({ welcome = false }: { welcome?: boolean }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const location = useLocation()
@@ -33,6 +50,22 @@ export default function Coupons() {
     return Array.isArray(res) ? res : (res.items || res.branches || [])
   }})
   const [open, setOpen] = useState(false)
+  // Offers and plans for the product picker, loaded only while the form is open.
+  const { data: products } = useQuery<{ value: string; label: string }[]>({
+    queryKey: ['coupons:products', enforcedBranchId],
+    enabled: open,
+    queryFn: async () => {
+      // Branch managers cannot read the admin lists; use their branch's public lists.
+      const [offers, plans] = await Promise.all(enforcedBranchId
+        ? [apiGet<OfferLists>(`/branches/${enforcedBranchId}/offer-products`), apiGet<{ plans?: NamedProduct[] }>(`/branches/${enforcedBranchId}/subscription-plans`)] as const
+        : [apiGet<OfferLists>('/admin/offer-products?limit=500'), apiGet<{ plans?: NamedProduct[] }>('/admin/subscription-plans?limit=500')] as const)
+      const offerList = offers?.offers || [...(offers?.ticketOffers || []), ...(offers?.hoursOffers || [])]
+      return [
+        ...offerList.map((o) => ({ value: o.id, label: `${t('coupons.pt_offer')}: ${o.title}` })),
+        ...(plans?.plans || []).map((p) => ({ value: p.id, label: `${t('coupons.pt_subscription')}: ${p.title}` })),
+      ]
+    },
+  })
   const [previewOpen, setPreviewOpen] = useState(false)
   const [editing, setEditing] = useState<Coupon | null>(null)
   const [form] = Form.useForm()
@@ -59,8 +92,15 @@ export default function Coupons() {
     }
   })
 
+  const rows = welcome ? (data || []).filter((c) => c.kind === 'welcome') : (data || [])
+
   const columns = [
-    { title: t('coupons.branch'), dataIndex: 'branchId', render: (v: string | null) => (v ? (branches?.find(b => b.id === v)?.name_en || v) : t('coupons.all_branches')) },
+    { title: t('coupons.branch'), render: (_: any, r: Coupon) => {
+      const ids = r.branchIds?.length ? r.branchIds : (r.branchId ? [r.branchId] : [])
+      return ids.length ? ids.map(id => branches?.find(b => b.id === id)?.name_en || id).join('، ') : t('coupons.all_branches')
+    } },
+    { title: t('coupons.kind'), dataIndex: 'kind', render: (v?: string) => t(`coupons.kind_${v || 'regular'}`) },
+    { title: t('coupons.audience'), dataIndex: 'audience', render: (v?: string) => t(`coupons.aud_${v || 'all'}`) },
     { title: t('coupons.code'), dataIndex: 'code' },
     { title: t('coupons.type'), dataIndex: 'discountType' },
     { title: t('coupons.value'), dataIndex: 'discountValue' },
@@ -70,7 +110,11 @@ export default function Coupons() {
       <span style={{ display: 'flex', gap: 8 }}>
         <Button size="small" onClick={() => { setEditing(r); form.setFieldsValue({
           ...r,
-          allBranches: !r.branchId,
+          allBranches: !r.branchId && !r.branchIds?.length,
+          branchIds: r.branchIds?.length ? r.branchIds : (r.branchId ? [r.branchId] : []),
+          productTypes: r.productTypes || [],
+          productIds: r.productIds || [],
+          phonesText: '',
           range: [r.startsAt ? dayjs(r.startsAt) : null, r.endsAt ? dayjs(r.endsAt) : null]
         }); setOpen(true) }}>{t('coupons.edit')}</Button>
         <Button size="small" onClick={() => { setPreviewOpen(true); previewForm.setFieldsValue({ code: r.code }) }}>{t('coupons.preview')}</Button>
@@ -81,6 +125,7 @@ export default function Coupons() {
 
   return (
     <div>
+      {welcome && <p style={{ marginBottom: 16 }}>{t('coupons.welcome_hint')}</p>}
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
         {!isBranchMode && (
           <Select
@@ -93,9 +138,9 @@ export default function Coupons() {
           />
         )}
         <Button onClick={() => { setPreviewOpen(true); previewForm.resetFields() }}>{t('coupons.preview_any_code')}</Button>
-        <Button type="primary" onClick={() => { setEditing(null); form.resetFields(); setOpen(true) }}>{t('coupons.new_coupon')}</Button>
+        <Button type="primary" onClick={() => { setEditing(null); form.resetFields(); setOpen(true) }}>{welcome ? t('coupons.new_welcome') : t('coupons.new_coupon')}</Button>
       </div>
-      <Table rowKey="id" loading={isLoading} dataSource={data || []} columns={columns as any} pagination={{ defaultPageSize: 10, showSizeChanger: true }} />
+      <Table rowKey="id" loading={isLoading} dataSource={rows} columns={columns as any} pagination={{ defaultPageSize: 10, showSizeChanger: true }} />
 
       <Modal
         title={editing ? t('coupons.edit_coupon') : t('coupons.create_coupon')}
@@ -104,13 +149,24 @@ export default function Coupons() {
         onOk={() => {
           form.validateFields().then(values => {
             const body: any = {
-              // null tells the API the coupon is valid at every branch.
-              branchId: enforcedBranchId || (values.allBranches ? null : values.branchId),
+              // [] tells the API the coupon is valid at every branch.
+              branchIds: enforcedBranchId ? [enforcedBranchId] : (values.allBranches ? [] : values.branchIds),
               code: values.code,
               discountType: values.discountType,
               discountValue: Number(values.discountValue),
               isActive: values.isActive ?? true,
+              productTypes: values.productTypes || [],
+              productIds: values.productIds || [],
+              audience: welcome ? 'new_customer' : (values.audience || 'all'),
+              targetUserId: !welcome && values.audience === 'user' ? values.targetUserId : null,
+              autoApply: welcome || !!values.autoApply,
+              kind: welcome ? 'welcome' : (values.kind || 'regular'),
+              minOrderAmount: values.minOrderAmount ?? null,
+              usageLimit: values.usageLimit ?? null,
+              perUserLimit: values.perUserLimit ?? null,
             }
+            const phones = String(values.phonesText || '').split(/[\n,،]+/).map((p: string) => p.trim()).filter(Boolean)
+            if (values.audience === 'phone_list' && phones.length) body.phones = phones
             const [start, end] = values.range || []
             body.startsAt = start ? start.toISOString() : null
             body.endsAt = end ? end.toISOString() : null
@@ -119,7 +175,9 @@ export default function Coupons() {
           })
         }}
       >
-        <Form form={form} layout="vertical" initialValues={{ discountType: 'percentage', isActive: true }}>
+        <Form form={form} layout="vertical" initialValues={welcome
+          ? { discountType: 'percentage', isActive: true, audience: 'new_customer', kind: 'welcome', autoApply: true, perUserLimit: 1 }
+          : { discountType: 'percentage', isActive: true, audience: 'all', kind: 'regular', autoApply: false }}>
           {!isBranchMode && (
             <>
               <Form.Item name="allBranches" label={t('coupons.all_branches')} valuePropName="checked" extra={t('coupons.all_branches_hint')}>
@@ -127,8 +185,9 @@ export default function Coupons() {
               </Form.Item>
               <Form.Item noStyle shouldUpdate={(prev, cur) => prev.allBranches !== cur.allBranches}>
                 {({ getFieldValue }) => getFieldValue('allBranches') ? null : (
-                  <Form.Item name="branchId" label={t('coupons.branch')} rules={[{ required: true }]}>
+                  <Form.Item name="branchIds" label={t('coupons.branches')} rules={[{ required: true }]}>
                     <Select
+                      mode="multiple"
                       placeholder={t('coupons.select_branch')}
                       options={(branches || []).map(b => ({ value: b.id, label: b.name_en }))}
                     />
@@ -146,6 +205,50 @@ export default function Coupons() {
           <Form.Item name="discountValue" label={t('coupons.discount_value')} rules={[{ required: true }]}>
             <InputNumber style={{ width: '100%' }} min={0} />
           </Form.Item>
+          <Form.Item name="minOrderAmount" label={t('coupons.min_order_amount')}>
+            <InputNumber style={{ width: '100%' }} min={0} />
+          </Form.Item>
+          <Form.Item name="productTypes" label={t('coupons.product_types')} extra={t('coupons.product_types_hint')}>
+            <Select mode="multiple" allowClear options={PRODUCT_TYPES.map(v => ({ value: v, label: t(`coupons.pt_${v}`) }))} />
+          </Form.Item>
+          <Form.Item name="productIds" label={t('coupons.products')} extra={t('coupons.products_hint')}>
+            <Select mode="multiple" allowClear optionFilterProp="label" options={products || []} />
+          </Form.Item>
+          <Form.Item name="perUserLimit" label={t('coupons.per_user_limit')} extra={t('coupons.limit_hint')}>
+            <InputNumber min={1} precision={0} style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="usageLimit" label={t('coupons.usage_limit')} extra={t('coupons.limit_hint')}>
+            <InputNumber min={1} precision={0} style={{ width: '100%' }} />
+          </Form.Item>
+          {!welcome && (
+            <>
+          <Form.Item name="kind" label={t('coupons.kind')}>
+            <Select options={KINDS.map(v => ({ value: v, label: t(`coupons.kind_${v}`) }))} />
+          </Form.Item>
+          <Form.Item name="audience" label={t('coupons.audience')}>
+            <Select options={AUDIENCES.map(v => ({ value: v, label: t(`coupons.aud_${v}`) }))} />
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(prev, cur) => prev.audience !== cur.audience}>
+            {({ getFieldValue }) => getFieldValue('audience') === 'phone_list' ? (
+              <Form.Item
+                name="phonesText"
+                label={t('coupons.phones')}
+                extra={editing ? t('coupons.phones_keep_hint') : t('coupons.phones_hint')}
+                rules={editing ? [] : [{ required: true }]}
+              >
+                <Input.TextArea rows={4} />
+              </Form.Item>
+            ) : getFieldValue('audience') === 'user' ? (
+              <Form.Item name="targetUserId" label={t('coupons.target_user')} rules={[{ required: true }]}>
+                <Input />
+              </Form.Item>
+            ) : null}
+          </Form.Item>
+          <Form.Item name="autoApply" label={t('coupons.auto_apply')} valuePropName="checked" extra={t('coupons.auto_apply_hint')}>
+            <Switch />
+          </Form.Item>
+            </>
+          )}
           <Form.Item name="range" label={t('coupons.schedule')}>
             <DatePicker.RangePicker showTime />
           </Form.Item>

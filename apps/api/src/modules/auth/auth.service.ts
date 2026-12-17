@@ -25,6 +25,7 @@ import { UserLoginDto } from './dto/user-login.dto';
 import { CompleteRegistrationDto } from './dto/complete-registration.dto';
 import { ForgotPasswordSendOtpDto } from './dto/forgot-password-send-otp.dto';
 import { ForgotPasswordResetDto } from './dto/forgot-password-reset.dto';
+import { CampaignsService } from '../coupons/campaigns.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
@@ -41,6 +42,7 @@ export class AuthService {
     private redisService: RedisService,
     private encryptionService: EncryptionService,
     private notifications: NotificationsService,
+    private campaigns: CampaignsService,
   ) {}
 
   async sendOtp(
@@ -235,6 +237,7 @@ export class AuthService {
       // Update last login
       userWithWallet.lastLoginAt = new Date();
       await this.userRepository.save(userWithWallet);
+      await this.campaigns.linkPhone(userWithWallet.id, normalizedPhone);
 
       // Generate tokens
       const tokens = await this.generateTokens(userWithWallet);
@@ -551,6 +554,7 @@ export class AuthService {
     // Update last login
     userWithWallet.lastLoginAt = new Date();
     await this.userRepository.save(userWithWallet);
+    await this.campaigns.linkPhone(userWithWallet.id, normalizedPhone);
 
     // Generate tokens
     const tokens = await this.generateTokens(userWithWallet);
@@ -652,6 +656,7 @@ export class AuthService {
     const tokens = await this.generateTokens(userWithWallet);
 
     this.logger.log(`New user registered: ${userWithWallet.id}`);
+    await this.campaigns.linkPhone(userWithWallet.id, normalizedPhone);
 
     return {
       ...tokens,

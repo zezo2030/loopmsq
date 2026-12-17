@@ -1,0 +1,139 @@
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+import type { CouponProductType } from './coupon.entity';
+
+export const REWARD_TYPES = ['free', 'percentage', 'fixed'] as const;
+export type RewardType = (typeof REWARD_TYPES)[number];
+export const REWARD_BENEFICIARIES = ['self', 'gift', 'both'] as const;
+export type RewardBeneficiary = (typeof REWARD_BENEFICIARIES)[number];
+export type RewardChoice = 'keep' | 'gift';
+
+/** "Buy `conditionQuantity` of a product, get a reward" (one per payment). */
+@Entity('reward_rules')
+export class RewardRule {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({ type: 'varchar', length: 150 })
+  name: string;
+
+  @Column({ type: 'boolean', default: true })
+  isActive: boolean;
+
+  // null = every branch.
+  @Column({ type: 'uuid', array: true, nullable: true })
+  branchIds: string[] | null;
+
+  @Column({ type: 'varchar', length: 20 })
+  conditionProductType: CouponProductType;
+
+  @Column({ type: 'uuid', nullable: true })
+  conditionProductId: string | null;
+
+  @Column({ type: 'int', default: 1 })
+  conditionQuantity: number;
+
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  minAmount: number | null;
+
+  @Column({ type: 'varchar', length: 20 })
+  rewardType: RewardType;
+
+  // percentage: the %, fixed: SAR off, free: optional cap on the discount.
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  rewardValue: number | null;
+
+  @Column({ type: 'varchar', length: 20 })
+  rewardProductType: CouponProductType;
+
+  @Column({ type: 'uuid', nullable: true })
+  rewardProductId: string | null;
+
+  // Hours of a free ticket kept by the buyer (free + ticket).
+  @Column({ type: 'int', nullable: true })
+  ticketHours: number | null;
+
+  @Column({ type: 'varchar', length: 10, default: 'both' })
+  beneficiary: RewardBeneficiary;
+
+  // How long the reward stays usable after it is granted.
+  @Column({ type: 'int', default: 30 })
+  validityDays: number;
+
+  @Column({ type: 'int', nullable: true })
+  perCustomerLimit: number | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  startsAt: Date | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  endsAt: Date | null;
+
+  // WhatsApp header of the gift message.
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  imageUrl: string | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  createdBy: string | null;
+
+  @CreateDateColumn()
+  createdAt: Date;
+
+  @UpdateDateColumn()
+  updatedAt: Date;
+}
+
+@Entity('reward_grants')
+@Index('IDX_reward_grants_rule_user', ['ruleId', 'userId'])
+export class RewardGrant {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({ type: 'uuid' })
+  ruleId: string;
+
+  @Index('UQ_reward_grants_payment', { unique: true })
+  @Column({ type: 'uuid' })
+  paymentId: string;
+
+  // The buyer.
+  @Column({ type: 'uuid' })
+  userId: string;
+
+  @Column({ type: 'varchar', length: 10 })
+  choice: RewardChoice;
+
+  @Column({ type: 'varchar', length: 60, nullable: true })
+  recipientName: string | null;
+
+  @Index('IDX_reward_grants_recipient')
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  recipientPhoneHash: string | null;
+
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  recipientPhoneMasked: string | null;
+
+  @Column({ type: 'varchar', length: 200, nullable: true })
+  message: string | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  couponId: string | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  bookingId: string | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  whatsappMessageId: string | null;
+
+  @Column({ type: 'timestamp' })
+  expiresAt: Date;
+
+  @CreateDateColumn()
+  createdAt: Date;
+}

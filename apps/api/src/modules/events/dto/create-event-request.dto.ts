@@ -86,10 +86,9 @@ export class CreateEventRequestDto {
   @IsIn(['16:00-18:00', '19:00-21:00', '22:00-00:00'])
   selectedTimeSlot: string;
 
-  @ApiProperty()
+  @ApiProperty({ description: 'Upper limit is set by the admin (maxPersons)' })
   @IsInt()
   @Min(1)
-  @Max(7)
   persons: number;
 
   @ApiPropertyOptional({ type: [AddOnDto] })

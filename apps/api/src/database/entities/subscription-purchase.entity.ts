@@ -20,6 +20,8 @@ export enum SubscriptionPurchaseStatus {
   /** Awaiting successful payment; not shown as a real subscription to the user. */
   PENDING_PAYMENT = 'pending_payment',
   ACTIVE = 'active',
+  /** Paid, waiting behind an active one of the same holder; has no dates yet. */
+  SCHEDULED = 'scheduled',
   DEPLETED = 'depleted',
   EXPIRED = 'expired',
   CANCELLED = 'cancelled',
@@ -60,8 +62,8 @@ export class SubscriptionPurchase {
   @Column({ type: 'decimal', precision: 4, scale: 1, nullable: true })
   dailyHoursLimit: number | null;
 
-  @Column({ type: 'timestamp' })
-  startedAt: Date;
+  @Column({ type: 'timestamp', nullable: true })
+  startedAt: Date | null;
 
   @Column({ type: 'timestamp', nullable: true })
   endsAt: Date | null;

@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseIntPipe,
   Patch,
   Post,
   Query,
@@ -23,7 +24,7 @@ import { Repository } from 'typeorm';
 import { DeviceToken } from '../../database/entities/device-token.entity';
 import { Roles, UserRole } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
-import { PromoDto } from './dto/promo.dto';
+import { PromoAudienceDto, PromoDto } from './dto/promo.dto';
 import { NotificationsQueryDto } from './dto/notifications-query.dto';
 import { PushProvider } from './providers/push.provider';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -44,17 +45,28 @@ export class NotificationsController {
   @Roles(UserRole.ADMIN)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  async sendPromo(@Body() body: PromoDto) {
-    // إرسال فقط عبر Firebase Push لجميع الأجهزة
-    const devices = await this.notifications.countDeviceTokens();
-    await this.notifications.enqueue({
-      type: 'PROMO',
-      to: {}, // فارغ = إرسال لجميع الأجهزة
-      data: { message: body.message },
-      lang: body.lang,
-      channels: ['push'], // فقط Firebase Push
-    });
-    return { success: true, devices };
+  async sendPromo(@Body() body: PromoDto, @CurrentUser() admin: User) {
+    return this.notifications.sendPromo(body, admin?.id);
+  }
+
+  @Post('promo/audience')
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  async promoAudience(@Body() body: PromoAudienceDto) {
+    return this.notifications.countPromoAudience(body);
+  }
+
+  @Get('promo/logs')
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  async promoLogs(
+    @Query('page', new ParseIntPipe({ optional: true })) page?: number,
+    @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
+  ) {
+    return this.notifications.listSendLogs(page || 1, limit || 20);
   }
 
   @Get()

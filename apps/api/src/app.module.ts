@@ -44,6 +44,8 @@ import { SubscriptionPurchasesModule } from './modules/subscription-purchases/su
 import { GiftOrdersModule } from './modules/gift-orders/gift-orders.module';
 import { AdminNotificationsModule } from './modules/admin-notifications/admin-notifications.module';
 import { InvoicingModule } from './modules/invoicing/invoicing.module';
+import { TicketBatchesModule } from './modules/ticket-batches/ticket-batches.module';
+import { RewardsModule } from './modules/rewards/rewards.module';
 import { AppVersionMiddleware } from './common/middleware/app-version.middleware';
 
 // Resolve uploads root dynamically to support local and Docker paths, with env override
@@ -166,6 +168,8 @@ function resolveUploadsRootFromEnvOrDefault(config?: ConfigService): string {
     SearchModule,
     AdminConfigModule,
     InvoicingModule,
+    TicketBatchesModule,
+    RewardsModule,
     RealtimeModule,
     OfferProductsModule,
     OfferBookingsModule,

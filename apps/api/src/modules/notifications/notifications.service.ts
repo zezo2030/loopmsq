@@ -1,15 +1,47 @@
 import { Injectable } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { InjectQueue } from '@nestjs/bull';
 import type { Queue } from 'bull';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { User } from '../../database/entities/user.entity';
 import { DeviceToken } from '../../database/entities/device-token.entity';
 import { Notification } from '../../database/entities/notification.entity';
+import { NotificationSendLog } from '../../database/entities/notification-send-log.entity';
+import {
+  WhatsAppMessage,
+  type WhatsAppMessageSource,
+  type WhatsAppMessageStatus,
+} from '../../database/entities/whatsapp-message.entity';
+import type { PromoAudienceDto, PromoDto } from './dto/promo.dto';
+import type { PushJob } from './processors/push.processor';
 import { EncryptionService } from '../../utils/encryption.util';
 import { normalizePhone } from '../../utils/phone.util';
 import { EmailProvider } from './providers/email.provider';
-import { WhatsAppProvider } from './providers/whatsapp.provider';
+import {
+  WhatsAppProvider,
+  type WhatsAppTemplateButton,
+  type WhatsAppTemplateKey,
+  type WhatsAppTemplateRef,
+} from './providers/whatsapp.provider';
+import type { WhatsAppTemplateJob } from './processors/whatsapp.processor';
+
+export type WhatsAppTemplateRecipient = {
+  phone: string;
+  referenceId?: string | null;
+  bodyParams?: string[];
+  headerImageUrl?: string;
+  buttons?: WhatsAppTemplateButton[];
+};
+
+/** A delivery status from Meta's webhook (`value.statuses[]`). */
+export type WhatsAppStatusUpdate = {
+  id: string;
+  status: string;
+  errors?: { code?: number; title?: string; message?: string }[];
+};
+
+export const WHATSAPP_TEMPLATE_ATTEMPTS = 3;
 
 export type NotificationChannel = 'sms' | 'email' | 'push' | 'whatsapp';
 
@@ -37,7 +69,8 @@ export interface EnqueueNotification {
     | 'SUBSCRIPTION_PURCHASE_SUCCESS'
     | 'GIFT_INVITE'
     | 'GIFT_CLAIMED'
-    | 'GIFT_EXPIRED';
+    | 'GIFT_EXPIRED'
+    | 'CAMPAIGN_DISCOUNT';
   to: { phone?: string; email?: string; userId?: string };
   template?: string;
   data: Record<string, unknown>;
@@ -60,9 +93,13 @@ export class NotificationsService {
     private readonly tokenRepo: Repository<DeviceToken>,
     @InjectRepository(Notification)
     private readonly notificationRepo: Repository<Notification>,
+    @InjectRepository(NotificationSendLog)
+    private readonly sendLogRepo: Repository<NotificationSendLog>,
     private readonly encryption: EncryptionService,
     private readonly emailProvider: EmailProvider,
     private readonly whatsappProvider: WhatsAppProvider,
+    @InjectRepository(WhatsAppMessage)
+    private readonly whatsappMessageRepo: Repository<WhatsAppMessage>,
   ) {}
 
   async enqueue(n: EnqueueNotification): Promise<void> {
@@ -141,6 +178,8 @@ export class NotificationsService {
               lang,
             },
             {
+              // Prioritized jobs run before the unprioritized template campaign jobs.
+              priority: 1,
               attempts: 5,
               backoff: { type: 'exponential', delay: 2000 },
               removeOnComplete: true,
@@ -161,6 +200,8 @@ export class NotificationsService {
               lang,
             },
             {
+              // Prioritized jobs run before the unprioritized template campaign jobs.
+              priority: 1,
               attempts: 5,
               backoff: { type: 'exponential', delay: 2000 },
               removeOnComplete: true,
@@ -185,8 +226,8 @@ export class NotificationsService {
             'send',
             { tokens, title, body, data: this.buildPushData(n) },
             {
-              attempts: 5,
-              backoff: { type: 'exponential', delay: 2000 },
+              // PushProcessor resends only the failed tokens itself.
+              attempts: 1,
               removeOnComplete: true,
               ...(n.delayMs ? { delay: n.delayMs } : {}),
               ...(n.jobId ? { jobId: n.jobId } : {}),
@@ -351,6 +392,268 @@ export class NotificationsService {
     return Array.from(new Set(list.map((t) => t.token).filter(Boolean)));
   }
 
+  /**
+   * Customers a promo goes to (null = every customer) and their devices.
+   * 'all' also reaches devices registered before login (no userId).
+   */
+  private async resolvePromoAudience(a: PromoAudienceDto): Promise<{
+    userIds: string[] | null;
+    recipients: number;
+    tokens: string[];
+  }> {
+    const target = a.target ?? 'all';
+    if (target === 'all') {
+      const [{ count }] = await this.userRepo.query(
+        `SELECT COUNT(*)::int AS count FROM "users"
+         WHERE 'user' = ANY("roles"::text[]) AND "isActive" = true`,
+      );
+      return {
+        userIds: null,
+        recipients: count,
+        tokens: await this.getAllDeviceTokens(),
+      };
+    }
+    let userIds: string[];
+    if (target === 'users') {
+      const ids = Array.from(new Set(a.userIds ?? []));
+      const rows: { id: string }[] = ids.length
+        ? await this.userRepo.query(
+            `SELECT "id" FROM "users" WHERE "id" = ANY($1::uuid[])`,
+            [ids],
+          )
+        : [];
+      userIds = rows.map((r) => r.id);
+    } else {
+      // Anyone who booked or paid for anything at this branch.
+      const rows: { userId: string }[] = await this.userRepo.query(
+        `SELECT "userId" FROM "bookings" WHERE "branchId" = $1
+         UNION SELECT "userId" FROM "offer_bookings" WHERE "branchId" = $1
+         UNION SELECT "userId" FROM "subscription_purchases" WHERE "branchId" = $1
+         UNION SELECT "requesterId" FROM "event_requests" WHERE "branchId" = $1
+         UNION SELECT "requesterId" FROM "school_trip_requests" WHERE "branchId" = $1`,
+        [a.branchId],
+      );
+      userIds = rows.map((r) => r.userId).filter(Boolean);
+    }
+    const tokens = userIds.length
+      ? (await this.tokenRepo.find({ where: { userId: In(userIds) } })).map(
+          (t) => t.token,
+        )
+      : [];
+    return {
+      userIds,
+      recipients: userIds.length,
+      tokens: Array.from(new Set(tokens)),
+    };
+  }
+
+  async countPromoAudience(
+    a: PromoAudienceDto,
+  ): Promise<{ users: number; devices: number }> {
+    const r = await this.resolvePromoAudience(a);
+    return { users: r.recipients, devices: r.tokens.length };
+  }
+
+  /** Saves the promo in each recipient's inbox, logs it and queues the push. */
+  async sendPromo(dto: PromoDto, adminId?: string) {
+    const lang = dto.lang || 'ar';
+    const target = dto.target ?? 'all';
+    const title =
+      dto.title?.trim() || (lang === 'ar' ? 'عرض ترويجي' : 'Promotion');
+    const body = dto.message;
+    const audience = await this.resolvePromoAudience(dto);
+
+    const log = await this.sendLogRepo.save(
+      this.sendLogRepo.create({
+        title,
+        body,
+        target,
+        branchId: target === 'branch' ? dto.branchId : null,
+        userIds: target === 'users' ? audience.userIds : null,
+        recipientCount: audience.recipients,
+        deviceCount: audience.tokens.length,
+        status: audience.tokens.length ? 'queued' : 'failed',
+        lastError: audience.tokens.length ? null : 'No registered devices',
+        createdBy: adminId ?? null,
+      }),
+    );
+
+    const data = { message: body, logId: log.id };
+    if (audience.userIds === null) {
+      await this.notificationRepo.query(
+        `INSERT INTO "notifications" ("userId", "title", "body", "type", "data", "isRead")
+         SELECT "id", $1, $2, 'PROMO', $3::jsonb, false FROM "users"
+         WHERE 'user' = ANY("roles"::text[]) AND "isActive" = true`,
+        [title, body, JSON.stringify(data)],
+      );
+    } else {
+      for (let i = 0; i < audience.userIds.length; i += 1000) {
+        await this.notificationRepo.insert(
+          audience.userIds.slice(i, i + 1000).map((userId) => ({
+            userId,
+            title,
+            body,
+            type: 'PROMO',
+            data,
+            isRead: false,
+          })),
+        );
+      }
+    }
+
+    if (audience.tokens.length) {
+      const job: PushJob = {
+        tokens: audience.tokens,
+        title,
+        body,
+        data: { type: 'PROMO', logId: log.id },
+        logId: log.id,
+      };
+      await this.pushQueue.add('send', job, {
+        attempts: 1,
+        removeOnComplete: true,
+      });
+    }
+
+    return {
+      success: true,
+      logId: log.id,
+      users: audience.recipients,
+      devices: audience.tokens.length,
+    };
+  }
+
+  async listSendLogs(page = 1, limit = 20) {
+    const take = Math.min(Math.max(limit, 1), 100);
+    const [items, total] = await this.sendLogRepo.findAndCount({
+      order: { createdAt: 'DESC' },
+      skip: (Math.max(page, 1) - 1) * take,
+      take,
+    });
+    return { items, total, page, limit: take };
+  }
+
+  /**
+   * Logs and queues one WhatsApp template message per recipient. Each message
+   * is its own job, so a failed number is retried alone. Returns the
+   * whatsapp_messages ids in recipient order.
+   */
+  async queueWhatsAppTemplates(input: {
+    source: WhatsAppMessageSource;
+    template: WhatsAppTemplateKey | WhatsAppTemplateRef;
+    recipients: WhatsAppTemplateRecipient[];
+  }): Promise<string[]> {
+    const { name, lang } =
+      typeof input.template === 'string'
+        ? (await this.whatsappProvider.getTemplateSettings())[input.template]
+        : input.template;
+    const ids: string[] = [];
+    for (let i = 0; i < input.recipients.length; i += 1000) {
+      const chunk = input.recipients.slice(i, i + 1000);
+      const phones = chunk.map((r) => normalizePhone(r.phone));
+      const inserted = await this.whatsappMessageRepo.insert(
+        chunk.map((r, j) => ({
+          source: input.source,
+          referenceId: r.referenceId ?? null,
+          phoneHash: createHash('sha256').update(phones[j]).digest('hex'),
+          phoneMasked: `${phones[j].slice(0, 5)}•••${phones[j].slice(-4)}`,
+          templateName: name,
+          lang,
+        })),
+      );
+      const chunkIds = inserted.identifiers.map((x) => String(x.id));
+      try {
+        await this.whatsappQueue.addBulk(
+          chunk.map((r, j) => ({
+            name: 'template',
+            data: {
+              logId: chunkIds[j],
+              phone: phones[j],
+              name,
+              lang,
+              bodyParams: r.bodyParams,
+              headerImageUrl: r.headerImageUrl,
+              buttons: r.buttons,
+            } satisfies WhatsAppTemplateJob,
+            opts: {
+              attempts: WHATSAPP_TEMPLATE_ATTEMPTS,
+              backoff: { type: 'exponential', delay: 30_000 },
+              removeOnComplete: true,
+              removeOnFail: 1000,
+            },
+          })),
+        );
+      } catch (e) {
+        await this.whatsappMessageRepo.update(
+          { id: In(chunkIds) },
+          {
+            status: 'failed',
+            error: `QUEUE_ERROR: ${String(e)}`.slice(0, 500),
+          },
+        );
+        throw e;
+      }
+      ids.push(...chunkIds);
+    }
+    return ids;
+  }
+
+  /** Applies Meta delivery statuses; a status never moves backwards (read stays read). */
+  async applyWhatsAppStatuses(statuses: WhatsAppStatusUpdate[]): Promise<void> {
+    const order: WhatsAppMessageStatus[] = [
+      'queued',
+      'sent',
+      'delivered',
+      'read',
+    ];
+    for (const st of statuses) {
+      if (!st?.id) continue;
+      if (st.status === 'failed') {
+        const e = st.errors?.[0];
+        await this.whatsappMessageRepo.update(
+          { messageId: st.id },
+          {
+            status: 'failed',
+            error:
+              [e?.code ? `(${e.code})` : null, e?.message || e?.title]
+                .filter(Boolean)
+                .join(' ')
+                .slice(0, 500) || 'FAILED',
+          },
+        );
+        continue;
+      }
+      const rank = order.indexOf(st.status as WhatsAppMessageStatus);
+      if (rank < 1) continue;
+      await this.whatsappMessageRepo.query(
+        `UPDATE "whatsapp_messages" SET "status" = $2, "updatedAt" = now()
+         WHERE "messageId" = $1
+           AND array_position($3::varchar[], "status"::varchar) < $4`,
+        [st.id, st.status, order, rank + 1],
+      );
+    }
+  }
+
+  async listWhatsAppMessages(query: {
+    page?: number;
+    limit?: number;
+    source?: WhatsAppMessageSource;
+    referenceId?: string;
+  }) {
+    const take = Math.min(Math.max(query.limit ?? 20, 1), 100);
+    const page = Math.max(query.page ?? 1, 1);
+    const [items, total] = await this.whatsappMessageRepo.findAndCount({
+      where: {
+        ...(query.source ? { source: query.source } : {}),
+        ...(query.referenceId ? { referenceId: query.referenceId } : {}),
+      },
+      order: { createdAt: 'DESC' },
+      skip: (page - 1) * take,
+      take,
+    });
+    return { items, total, page, limit: take };
+  }
+
   /** Number of devices a broadcast would currently reach. */
   async countDeviceTokens(): Promise<number> {
     return (await this.getAllDeviceTokens()).length;
@@ -384,9 +687,7 @@ export class NotificationsService {
           ? 'تذكرة من نقاط الولاء'
           : 'Free ticket from loyalty points';
       case 'REFERRAL_REWARD':
-        return lang === 'ar'
-          ? 'مكافأة إحالة جديدة'
-          : 'New referral reward';
+        return lang === 'ar' ? 'مكافأة إحالة جديدة' : 'New referral reward';
       case 'RATING_REQUEST':
         return lang === 'ar' ? 'تقييم تجربتك' : 'Rate Your Experience';
       case 'BOOKING_CANCELLED':
@@ -419,6 +720,8 @@ export class NotificationsService {
         return lang === 'ar' ? 'انتهت صلاحية الهدية' : 'Gift Expired';
       case 'PROMO':
         return lang === 'ar' ? 'عرض ترويجي' : 'Promotion';
+      case 'CAMPAIGN_DISCOUNT':
+        return lang === 'ar' ? 'لديك خصم' : 'You have a discount';
       default:
         return lang === 'ar' ? 'تنبيه' : 'Notification';
     }
@@ -433,20 +736,20 @@ export class NotificationsService {
     const d = n.data as any;
     if (false && n.type === 'GIFT_INVITE') {
       return lang === 'ar'
-          ? [
-              `أرسل ${d.senderName || 'شخص'} لك هدية: ${d.productTitle} من ${d.branchName}.`,
-              d.giftMessage ? `الرسالة: ${d.giftMessage}` : null,
-              'افتح تفاصيل الهدية الآن.',
-            ]
-              .filter(Boolean)
-              .join(' ')
-          : [
-              `${d.senderName || 'Someone'} sent you a gift: ${d.productTitle} from ${d.branchName}.`,
-              d.giftMessage ? `Message: ${d.giftMessage}` : null,
-              'Open gift details now.',
-            ]
-              .filter(Boolean)
-              .join(' ');
+        ? [
+            `أرسل ${d.senderName || 'شخص'} لك هدية: ${d.productTitle} من ${d.branchName}.`,
+            d.giftMessage ? `الرسالة: ${d.giftMessage}` : null,
+            'افتح تفاصيل الهدية الآن.',
+          ]
+            .filter(Boolean)
+            .join(' ')
+        : [
+            `${d.senderName || 'Someone'} sent you a gift: ${d.productTitle} from ${d.branchName}.`,
+            d.giftMessage ? `Message: ${d.giftMessage}` : null,
+            'Open gift details now.',
+          ]
+            .filter(Boolean)
+            .join(' ');
     }
     switch (n.type) {
       case 'OTP':
@@ -487,6 +790,10 @@ export class NotificationsService {
         return lang === 'ar'
           ? `تم تحديث حالة طلب المناسبة إلى: ${d.status}`
           : `Event request status updated to: ${d.status}`;
+      case 'CAMPAIGN_DISCOUNT':
+        return lang === 'ar'
+          ? `خصم ${d.discount} مفعّل على حسابك ويُطبَّق تلقائيًا عند الدفع. الكود: ${d.code}`
+          : `A ${d.discount} discount is active on your account and applies at checkout. Code: ${d.code}`;
       case 'PROMO':
         return String(
           d.message || (lang === 'ar' ? 'عرض ترويجي' : 'Promotion'),

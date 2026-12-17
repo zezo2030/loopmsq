@@ -55,6 +55,7 @@ const navItems: Array<{
       { key: 'cms-offer-products', href: '/admin/cms/offer-products', labelKey: 'cms.offerProducts' },
       { key: 'cms-subscription-plans', href: '/admin/cms/subscription-plans', labelKey: 'cms.subscriptionPlans' },
       { key: 'cms-coupons', href: '/admin/cms/coupons', labelKey: 'cms.coupons' },
+      { key: 'cms-welcome-offers', href: '/admin/cms/welcome-offers', labelKey: 'cms.welcomeOffers' },
       { key: 'cms-activities', href: '/admin/cms/activities', labelKey: 'cms.activities' },
       { key: 'cms-organizing-branches', href: '/admin/cms/organizing-branches', labelKey: 'cms.organizingBranches' },
       { key: 'cms-intro-video', href: '/admin/cms/intro-video', labelKey: 'cms.introVideo' },
@@ -102,6 +103,9 @@ const navItems: Array<{
     children: [
       { key: 'marketing-loyalty', href: '/admin/marketing/loyalty', labelKey: 'marketing.loyalty' },
       { key: 'marketing-referrals', href: '/admin/marketing/referrals', labelKey: 'marketing.referrals' },
+      { key: 'marketing-whatsapp-campaigns', href: '/admin/marketing/whatsapp-campaigns', labelKey: 'wa_campaigns.title' },
+      { key: 'marketing-ticket-batches', href: '/admin/marketing/ticket-batches', labelKey: 'ticket_batches.title' },
+      { key: 'marketing-rewards', href: '/admin/marketing/rewards', labelKey: 'rewards.title' },
     ],
   },
   {
@@ -120,7 +124,11 @@ const navItems: Array<{
     key: 'reports',
     labelKey: 'menu.reports',
     icon: BarChart3,
-    children: [{ key: 'reports-overview', href: '/admin/reports/overview', labelKey: 'menu.reports.overview' }],
+    children: [
+      { key: 'reports-overview', href: '/admin/reports/overview', labelKey: 'menu.reports.overview' },
+      { key: 'reports-financial', href: '/admin/reports/financial', labelKey: 'menu.reports.financial' },
+      { key: 'reports-operations', href: '/admin/reports/operations', labelKey: 'menu.reports.operations' },
+    ],
   },
   { key: 'settings', href: '/admin/settings', labelKey: 'menu.settings', icon: Settings },
 ]

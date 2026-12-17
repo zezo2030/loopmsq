@@ -7,7 +7,7 @@ import {
 import { Booking, BookingStatus } from '../../database/entities/booking.entity';
 import { Ticket, TicketStatus } from '../../database/entities/ticket.entity';
 import { Payment } from '../../database/entities/payment.entity';
-import { EventsController } from './events.controller';
+import { EventsController, EventsPublicController } from './events.controller';
 import { EventsService } from './events.service';
 import { BookingsModule } from '../bookings/bookings.module';
 import { UsersModule } from '../users/users.module';
@@ -28,7 +28,8 @@ import { CouponsModule } from '../coupons/coupons.module';
     AdminConfigModule,
     CouponsModule,
   ],
-  controllers: [EventsController],
+  controllers: [EventsPublicController, EventsController],
   providers: [EventsService],
+  exports: [EventsService],
 })
 export class EventsModule {}

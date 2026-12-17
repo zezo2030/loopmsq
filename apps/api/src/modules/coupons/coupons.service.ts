@@ -1,9 +1,23 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
-import { Coupon } from '../../database/entities/coupon.entity';
+import { createHash } from 'crypto';
+import {
+  ArrayContains,
+  DataSource,
+  EntityManager,
+  IsNull,
+  Repository,
+} from 'typeorm';
+import {
+  Coupon,
+  CouponProductType,
+} from '../../database/entities/coupon.entity';
 import { CouponRedemption } from '../../database/entities/coupon-redemption.entity';
+import { CouponPhone } from '../../database/entities/coupon-phone.entity';
+import { User } from '../../database/entities/user.entity';
+import { normalizePhone } from '../../utils/phone.util';
 import { AdminNotificationsService } from '../admin-notifications/admin-notifications.service';
+import { EncryptionService } from '../../utils/encryption.util';
 
 export interface CouponPreviewResult {
   valid: boolean;
@@ -12,25 +26,72 @@ export interface CouponPreviewResult {
   finalAmount?: number;
 }
 
+/** Who is buying what, used to check a coupon's targeting rules. */
+export interface CouponContext {
+  branchId?: string | null;
+  userId?: string;
+  // Unknown product (public preview) skips product scope; purchases always set it.
+  productType?: CouponProductType;
+  productId?: string | null;
+  // The purchase being redeemed for; its own completed payment does not make
+  // the buyer a returning customer.
+  reference?: string;
+  // Set by applicable(): an open-code campaign is offered to its list only,
+  // anyone else must type the code.
+  autoApplyOnly?: boolean;
+}
+
+const REASON_MESSAGES: Record<string, string> = {
+  WRONG_BRANCH: 'Coupon is not valid for this branch',
+  INACTIVE: 'Coupon is inactive',
+  OUT_OF_SCHEDULE: 'Coupon is outside its valid window',
+  MIN_ORDER_NOT_MET: 'Order amount is below the coupon minimum',
+  WRONG_PRODUCT: 'Coupon is not valid for this product',
+  USAGE_LIMIT_REACHED: 'Coupon usage limit reached',
+  USER_LIMIT_REACHED: 'Coupon usage limit reached for this user',
+  NOT_NEW_CUSTOMER: 'Coupon is for new customers only',
+  NOT_NEW_SIGNUP: 'Coupon is for users who joined after the campaign',
+  NOT_ELIGIBLE: 'Coupon is not available for this account',
+};
+
+export function hashCouponPhone(phone: string): string {
+  return createHash('sha256').update(normalizePhone(phone)).digest('hex');
+}
+
+type CouponInput = Partial<Coupon> & { phones?: string[] };
+
 @Injectable()
 export class CouponsService {
   private readonly logger = new Logger(CouponsService.name);
 
   constructor(
     @InjectRepository(Coupon) private readonly repo: Repository<Coupon>,
-    @InjectRepository(CouponRedemption)
-    private readonly redemptionRepo: Repository<CouponRedemption>,
     private readonly dataSource: DataSource,
     private readonly adminNotifications: AdminNotificationsService,
+    private readonly encryption: EncryptionService,
   ) {}
+
+  /** users.phone is encrypted at rest; fall back to the raw value for legacy rows. */
+  private plainPhone(stored: string): string {
+    try {
+      return this.encryption.decrypt(stored) || stored;
+    } catch {
+      return stored;
+    }
+  }
 
   /**
    * Coupons with a null `branchId` are global (valid at every branch), so a
    * branch-scoped listing returns them alongside that branch's own coupons.
    */
   list(filter?: { branchId?: string }) {
-    const where: any = filter?.branchId
-      ? [{ branchId: filter.branchId }, { branchId: IsNull() }]
+    const b = filter?.branchId;
+    const where: any = b
+      ? [
+          { branchId: b },
+          { branchId: IsNull(), branchIds: IsNull() },
+          { branchId: IsNull(), branchIds: ArrayContains([b]) },
+        ]
       : {};
     return this.repo.find({ where, order: { createdAt: 'DESC' } as any });
   }
@@ -50,20 +111,67 @@ export class CouponsService {
       dto.discountValue != null &&
       Number(dto.discountValue) > 100
     ) {
-      throw new BadRequestException(
-        'Percentage discount cannot exceed 100%',
-      );
+      throw new BadRequestException('Percentage discount cannot exceed 100%');
     }
     if (dto.discountValue != null && Number(dto.discountValue) < 0) {
       throw new BadRequestException('Discount value cannot be negative');
     }
   }
 
-  async create(dto: Partial<Coupon>) {
+  /**
+   * Keep branchId and branchIds in step (single branch -> branchId set, several
+   * -> branchId null so only admins own it) and store empty lists as null.
+   */
+  private normalizeTargeting(dto: Partial<Coupon>) {
+    if (dto.branchIds !== undefined) {
+      const ids = [...new Set(dto.branchIds ?? [])];
+      dto.branchIds = ids.length ? ids : null;
+      dto.branchId = ids.length === 1 ? ids[0] : null;
+    } else if (dto.branchId !== undefined) {
+      dto.branchIds = dto.branchId ? [dto.branchId] : null;
+    }
+    if (dto.productTypes !== undefined && !dto.productTypes?.length) {
+      dto.productTypes = null;
+    }
+    if (dto.productIds !== undefined && !dto.productIds?.length) {
+      dto.productIds = null;
+    }
+  }
+
+  private validateAudience(dto: Partial<Coupon>) {
+    if (dto.audience === 'user' && !dto.targetUserId) {
+      throw new BadRequestException('A user-only coupon needs targetUserId');
+    }
+  }
+
+  /** Replace the coupon's phone list (hashed). Invalid entries are skipped. */
+  private async replacePhones(couponId: string, phones: string[]) {
+    const hashes = [
+      ...new Set(
+        phones.filter((p) => p?.trim()).map((p) => hashCouponPhone(p)),
+      ),
+    ];
+    await this.dataSource.transaction(async (m) => {
+      await m.delete(CouponPhone, { couponId });
+      if (hashes.length) {
+        await m.insert(
+          CouponPhone,
+          hashes.map((phoneHash) => ({ couponId, phoneHash })),
+        );
+      }
+    });
+  }
+
+  async create(input: CouponInput) {
+    const { phones, ...dto } = input;
     this.validateDiscountConfig(dto);
+    this.validateAudience(dto);
     // No branch = the coupon is valid at every branch.
-    const entity = this.repo.create({ ...dto, branchId: dto.branchId ?? null });
+    dto.branchId = dto.branchId ?? null;
+    this.normalizeTargeting(dto);
+    const entity = this.repo.create(dto);
     const saved = await this.repo.save(entity);
+    if (phones) await this.replacePhones(saved.id, phones);
     await this.adminNotifications.notify({
       type: 'COUPON_CREATED',
       severity: 'info',
@@ -81,17 +189,33 @@ export class CouponsService {
     return saved;
   }
 
-  async update(id: string, dto: Partial<Coupon>) {
-    // Validate against the resulting state (merge stored type when only the
-    // value is being changed, and vice-versa).
-    if (dto.discountValue != null || dto.discountType != null) {
+  async update(id: string, input: CouponInput) {
+    const { phones, ...dto } = input;
+    // Validate against the resulting state (merge stored values when only part
+    // of a rule is being changed).
+    if (
+      dto.discountValue != null ||
+      dto.discountType != null ||
+      dto.audience != null
+    ) {
       const current = await this.repo.findOne({ where: { id } });
       this.validateDiscountConfig({
         discountType: dto.discountType ?? current?.discountType,
         discountValue: dto.discountValue ?? current?.discountValue,
       });
+      this.validateAudience({
+        audience: dto.audience ?? current?.audience,
+        targetUserId:
+          dto.targetUserId !== undefined
+            ? dto.targetUserId
+            : current?.targetUserId,
+      });
     }
-    return this.repo.update(id, dto as any);
+    this.normalizeTargeting(dto);
+    const res = await this.repo.update(id, dto as any);
+    // Omitted/empty phones keep the stored list (the admin cannot read hashes back).
+    if (phones?.length) await this.replacePhones(id, phones);
+    return res;
   }
 
   async remove(id: string) {
@@ -119,7 +243,10 @@ export class CouponsService {
         : Number(coupon.discountValue);
     let discountAmount = raw;
     if (coupon.maxDiscountAmount != null) {
-      discountAmount = Math.min(discountAmount, Number(coupon.maxDiscountAmount));
+      discountAmount = Math.min(
+        discountAmount,
+        Number(coupon.maxDiscountAmount),
+      );
     }
     // Never discount more than the order, never negative.
     discountAmount = Math.max(0, Math.min(discountAmount, amount));
@@ -128,57 +255,247 @@ export class CouponsService {
   }
 
   /**
-   * Validate a coupon (existence, branch, schedule, active, and usage limits)
-   * without recording anything. When `userId` is supplied, per-user limits are
-   * enforced too. Returns `{ valid: false, reason }` rather than throwing so
-   * existing quote/preview callers keep working.
+   * Why `coupon` cannot be used in `ctx`, or null when it can. Shared by
+   * preview(), redeem() and applicable() so every path enforces the same
+   * rules. `amount` undefined skips the minimum-order rule.
+   */
+  private async ineligibleReason(
+    m: EntityManager,
+    coupon: Coupon,
+    amount: number | undefined,
+    ctx: CouponContext,
+  ): Promise<string | null> {
+    const now = new Date();
+    const branches = coupon.branchIds?.length
+      ? coupon.branchIds
+      : coupon.branchId
+        ? [coupon.branchId]
+        : null;
+    if (branches && ctx.branchId && !branches.includes(ctx.branchId)) {
+      return 'WRONG_BRANCH';
+    }
+    if (!coupon.isActive) return 'INACTIVE';
+    if (
+      (coupon.startsAt && coupon.startsAt > now) ||
+      (coupon.endsAt && coupon.endsAt < now)
+    ) {
+      return 'OUT_OF_SCHEDULE';
+    }
+    if (
+      coupon.minOrderAmount != null &&
+      amount != null &&
+      amount < Number(coupon.minOrderAmount)
+    ) {
+      return 'MIN_ORDER_NOT_MET';
+    }
+    if (ctx.productType) {
+      if (
+        coupon.productTypes?.length &&
+        !coupon.productTypes.includes(ctx.productType)
+      ) {
+        return 'WRONG_PRODUCT';
+      }
+      if (
+        coupon.productIds?.length &&
+        !(ctx.productId && coupon.productIds.includes(ctx.productId))
+      ) {
+        return 'WRONG_PRODUCT';
+      }
+    }
+
+    // Global usage limit.
+    if (
+      coupon.usageLimit != null &&
+      Number(coupon.usageCount) >= coupon.usageLimit
+    ) {
+      return 'USAGE_LIMIT_REACHED';
+    }
+    // Per-user usage limit.
+    if (coupon.perUserLimit != null && ctx.userId) {
+      const userCount = await m.getRepository(CouponRedemption).count({
+        where: { couponId: coupon.id, userId: ctx.userId },
+      });
+      if (userCount >= coupon.perUserLimit) return 'USER_LIMIT_REACHED';
+    }
+
+    switch (coupon.audience) {
+      case 'new_customer':
+        // A visitor (no user) counts as new.
+        if (
+          ctx.userId &&
+          (await this.hasCompletedPayment(m, ctx.userId, ctx.reference))
+        ) {
+          return 'NOT_NEW_CUSTOMER';
+        }
+        break;
+      case 'user':
+        if (!ctx.userId || coupon.targetUserId !== ctx.userId) {
+          return 'NOT_ELIGIBLE';
+        }
+        break;
+      case 'phone_list': {
+        const typedOpenCode = coupon.openCode && !ctx.autoApplyOnly;
+        if (!ctx.userId) {
+          if (!typedOpenCode) return 'NOT_ELIGIBLE';
+          break;
+        }
+        const user = await m
+          .getRepository(User)
+          .findOne({ where: { id: ctx.userId }, select: ['id', 'phone'] });
+        const listed = user?.phone
+          ? await m.getRepository(CouponPhone).count({
+              where: {
+                couponId: coupon.id,
+                phoneHash: hashCouponPhone(this.plainPhone(user.phone)),
+              },
+            })
+          : 0;
+        if (!listed && !typedOpenCode) return 'NOT_ELIGIBLE';
+        break;
+      }
+    }
+
+    // Campaign rules; a visitor passes and is checked again at purchase.
+    if (coupon.campaignRule && ctx.userId) {
+      if (
+        coupon.campaignRule === 'first_booking' &&
+        (await this.hasCompletedPayment(m, ctx.userId, ctx.reference))
+      ) {
+        return 'NOT_NEW_CUSTOMER';
+      }
+      if (
+        coupon.campaignRule === 'new_signup' &&
+        !(await this.joinedAfterCampaign(m, coupon, ctx.userId))
+      ) {
+        return 'NOT_NEW_SIGNUP';
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Registered after the campaign went out, or (a listed customer who had no
+   * app) signed in for the first time after it.
+   */
+  private async joinedAfterCampaign(
+    m: EntityManager,
+    coupon: Coupon,
+    userId: string,
+  ): Promise<boolean> {
+    const since = coupon.sentAt ?? coupon.createdAt;
+    const rows: unknown[] = await m.query(
+      `SELECT 1 FROM users u WHERE u.id = $1 AND u."createdAt" >= $3
+       UNION ALL
+       SELECT 1 FROM coupon_phones cp
+        WHERE cp."couponId" = $2 AND cp."userId" = $1 AND cp."linkedAt" >= $3
+       LIMIT 1`,
+      [userId, coupon.id, since],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * True when the user has any completed (or later refunded) payment, on any
+   * product. Payments carry no userId, so ownership comes from the linked row.
+   */
+  private async hasCompletedPayment(
+    m: EntityManager,
+    userId: string,
+    excludeReference?: string,
+  ): Promise<boolean> {
+    const rows: unknown[] = await m.query(
+      `SELECT 1 FROM payments p
+         LEFT JOIN bookings b ON b.id = p."bookingId"
+         LEFT JOIN event_requests e ON e.id = p."eventRequestId"
+         LEFT JOIN school_trip_requests t ON t.id = p."tripRequestId"
+         LEFT JOIN offer_bookings o ON o.id = p."offerBookingId"
+         LEFT JOIN subscription_purchases s ON s.id = p."subscriptionPurchaseId"
+         LEFT JOIN gift_orders g ON g.id = p."giftOrderId"
+        WHERE p.status IN ('completed', 'refunded', 'partially_refunded')
+          AND $1::uuid IN (b."userId", e."requesterId", t."requesterId",
+                           o."userId", s."userId", g."senderUserId")
+          AND array_position(
+                ARRAY[p."bookingId", p."eventRequestId", p."tripRequestId",
+                      p."offerBookingId", p."subscriptionPurchaseId",
+                      p."giftOrderId"]::text[],
+                $2::text) IS NULL
+        LIMIT 1`,
+      [userId, excludeReference ?? ''],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * Validate a coupon (existence, targeting, schedule, active, and usage
+   * limits) without recording anything. When `userId` is supplied, per-user
+   * limits and the audience are enforced too. Returns `{ valid: false, reason }`
+   * rather than throwing so existing quote/preview callers keep working.
    */
   async preview(
     code: string,
     amount: number,
-    options?: { branchId?: string; hallId?: string | null; userId?: string },
+    options?: CouponContext & { hallId?: string | null },
   ): Promise<CouponPreviewResult> {
-    const now = new Date();
     const found = await this.repo.findOne({ where: { code } });
     if (!found) {
       return { valid: false, reason: 'NOT_FOUND' };
     }
-
-    if (
-      found.branchId &&
-      options?.branchId &&
-      found.branchId !== options.branchId
-    ) {
-      return { valid: false, reason: 'WRONG_BRANCH' };
-    }
-
-    if (!found.isActive) {
-      return { valid: false, reason: 'INACTIVE' };
-    }
-    if (
-      (found.startsAt && found.startsAt > now) ||
-      (found.endsAt && found.endsAt < now)
-    ) {
-      return { valid: false, reason: 'OUT_OF_SCHEDULE' };
-    }
-
-    // Global usage limit.
-    if (found.usageLimit != null && Number(found.usageCount) >= found.usageLimit) {
-      return { valid: false, reason: 'USAGE_LIMIT_REACHED' };
-    }
-
-    // Per-user usage limit.
-    if (found.perUserLimit != null && options?.userId) {
-      const userCount = await this.redemptionRepo.count({
-        where: { couponId: found.id, userId: options.userId },
-      });
-      if (userCount >= found.perUserLimit) {
-        return { valid: false, reason: 'USER_LIMIT_REACHED' };
-      }
-    }
+    const reason = await this.ineligibleReason(
+      this.dataSource.manager,
+      found,
+      amount,
+      options ?? {},
+    );
+    if (reason) return { valid: false, reason };
 
     const { discountAmount, finalAmount } = this.computeDiscount(found, amount);
     return { valid: true, discountAmount, finalAmount };
+  }
+
+  /**
+   * The best auto-apply coupon for this purchase, or null. A visitor (no
+   * userId) is treated as a new customer.
+   */
+  async applicable(ctx: CouponContext & { amount?: number }) {
+    const candidates = await this.repo.find({
+      where: { autoApply: true, isActive: true },
+    });
+    let best: {
+      coupon: Coupon;
+      discountAmount: number;
+      finalAmount: number;
+    } | null = null;
+    for (const coupon of candidates) {
+      const reason = await this.ineligibleReason(
+        this.dataSource.manager,
+        coupon,
+        ctx.amount,
+        { ...ctx, autoApplyOnly: true },
+      );
+      if (reason) continue;
+      // shortcut: without an amount, coupons are ranked on 100 SAR; pass amount for an exact pick.
+      const priced = this.computeDiscount(coupon, ctx.amount ?? 100);
+      if (!best || priced.discountAmount > best.discountAmount) {
+        best = { coupon, ...priced };
+      }
+    }
+    if (!best) return { coupon: null };
+    const c = best.coupon;
+    return {
+      coupon: {
+        code: c.code,
+        kind: c.kind,
+        discountType: c.discountType,
+        discountValue: Number(c.discountValue),
+        maxDiscountAmount:
+          c.maxDiscountAmount != null ? Number(c.maxDiscountAmount) : null,
+        minOrderAmount:
+          c.minOrderAmount != null ? Number(c.minOrderAmount) : null,
+        endsAt: c.endsAt,
+      },
+      discountAmount: ctx.amount != null ? best.discountAmount : null,
+      finalAmount: ctx.amount != null ? best.finalAmount : null,
+    };
   }
 
   /**
@@ -200,6 +517,8 @@ export class CouponsService {
       amount: number;
       reference: string;
       branchId?: string;
+      productType: CouponProductType;
+      productId?: string | null;
     },
     manager?: EntityManager,
   ): Promise<{ discountAmount: number; finalAmount: number }> {
@@ -215,12 +534,12 @@ export class CouponsService {
       amount: number;
       reference: string;
       branchId?: string;
+      productType: CouponProductType;
+      productId?: string | null;
     },
   ): Promise<{ discountAmount: number; finalAmount: number }> {
     const couponRepo = manager.getRepository(Coupon);
     const redemptionRepo = manager.getRepository(CouponRedemption);
-    const now = new Date();
-
     const coupon = await couponRepo.findOne({
       where: { code: params.code },
       lock: { mode: 'pessimistic_write' },
@@ -241,33 +560,22 @@ export class CouponsService {
       };
     }
 
-    if (coupon.branchId && params.branchId && coupon.branchId !== params.branchId) {
-      throw new BadRequestException('Coupon is not valid for this branch');
-    }
-    if (!coupon.isActive) {
-      throw new BadRequestException('Coupon is inactive');
-    }
-    if (
-      (coupon.startsAt && coupon.startsAt > now) ||
-      (coupon.endsAt && coupon.endsAt < now)
-    ) {
-      throw new BadRequestException('Coupon is outside its valid window');
-    }
-    if (
-      coupon.usageLimit != null &&
-      Number(coupon.usageCount) >= coupon.usageLimit
-    ) {
-      throw new BadRequestException('Coupon usage limit reached');
-    }
-    if (coupon.perUserLimit != null) {
-      const userCount = await redemptionRepo.count({
-        where: { couponId: coupon.id, userId: params.userId },
-      });
-      if (userCount >= coupon.perUserLimit) {
-        throw new BadRequestException(
-          'Coupon usage limit reached for this user',
-        );
-      }
+    const reason = await this.ineligibleReason(
+      manager,
+      coupon,
+      Number(params.amount),
+      {
+        branchId: params.branchId,
+        userId: params.userId,
+        productType: params.productType,
+        productId: params.productId,
+        reference: params.reference,
+      },
+    );
+    if (reason) {
+      throw new BadRequestException(
+        REASON_MESSAGES[reason] ?? 'Invalid coupon',
+      );
     }
 
     const { discountAmount, finalAmount } = this.computeDiscount(
@@ -303,6 +611,8 @@ export class CouponsService {
     amount: number;
     reference: string;
     branchId?: string;
+    productType: CouponProductType;
+    productId?: string | null;
   }): Promise<boolean> {
     if (!params.code || !params.code.trim()) return false;
     try {
@@ -312,6 +622,8 @@ export class CouponsService {
         amount: Number(params.amount),
         reference: params.reference,
         branchId: params.branchId,
+        productType: params.productType,
+        productId: params.productId,
       });
       return true;
     } catch (e: any) {
@@ -321,4 +633,11 @@ export class CouponsService {
       return false;
     }
   }
+}
+
+/** Ticket-based offers are "ticket" for coupon scope; the rest are "offer". */
+export function offerCouponProductType(
+  offerCategory: string | null | undefined,
+): CouponProductType {
+  return offerCategory === 'ticket_based' ? 'ticket' : 'offer';
 }

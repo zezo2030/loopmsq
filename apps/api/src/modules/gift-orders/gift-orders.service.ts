@@ -34,7 +34,11 @@ import { OfferBookingsService } from '../offer-bookings/offer-bookings.service';
 import { SubscriptionPurchasesService } from '../subscription-purchases/subscription-purchases.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { WalletService } from '../wallet/wallet.service';
-import { CouponsService } from '../coupons/coupons.service';
+import {
+  CouponsService,
+  offerCouponProductType,
+} from '../coupons/coupons.service';
+import type { CouponProductType } from '../../database/entities/coupon.entity';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 
@@ -76,6 +80,7 @@ export class GiftOrdersService {
     amount: number,
     branchId?: string | null,
     userId?: string,
+    product?: { productType: CouponProductType; productId?: string | null },
   ): Promise<{ discount: number; finalAmount: number }> {
     if (!couponCode || !couponCode.trim() || amount <= 0) {
       return { discount: 0, finalAmount: amount };
@@ -83,6 +88,7 @@ export class GiftOrdersService {
     const preview = await this.couponsService.preview(couponCode.trim(), amount, {
       branchId: branchId || undefined,
       userId,
+      ...product,
     });
     if (!preview.valid) {
       throw new BadRequestException('Invalid or expired coupon code');
@@ -382,6 +388,7 @@ export class GiftOrdersService {
     let productTitle = '';
     let subtotal = 0;
     let tax = 0;
+    let couponProductType: CouponProductType = 'subscription';
 
     if (dto.giftType === GiftType.OFFER) {
       const product = await this.offerProductRepo.findOne({
@@ -407,6 +414,7 @@ export class GiftOrdersService {
       }
       productTitle = product.title;
       subtotal = Number(product.price);
+      couponProductType = offerCouponProductType(product.offerCategory);
     } else {
       const plan = await this.subscriptionPlanRepo.findOne({
         where: { id: dto.sourceProductId },
@@ -441,6 +449,7 @@ export class GiftOrdersService {
         subtotal + tax,
         dto.branchId,
         userId,
+        { productType: couponProductType, productId: dto.sourceProductId },
       );
 
     return {
@@ -484,6 +493,7 @@ export class GiftOrdersService {
     let productSnapshot: Record<string, any> = {};
     let subtotal = 0;
     let tax = 0;
+    let couponProductType: CouponProductType = 'subscription';
 
     if (dto.giftType === GiftType.OFFER) {
       const product = await this.offerProductRepo.findOne({
@@ -503,6 +513,7 @@ export class GiftOrdersService {
       }
       productTitle = product.title;
       subtotal = Number(product.price);
+      couponProductType = offerCouponProductType(product.offerCategory);
       productSnapshot = {
         id: product.id,
         title: product.title,
@@ -556,6 +567,7 @@ export class GiftOrdersService {
         subtotal + tax,
         dto.branchId,
         userId,
+        { productType: couponProductType, productId: dto.sourceProductId },
       );
 
     let senderDisplayName: string | null = null;
@@ -634,6 +646,8 @@ export class GiftOrdersService {
       amount: subtotal,
       reference: primary.order.id,
       branchId: dto.branchId || undefined,
+      productType: couponProductType,
+      productId: dto.sourceProductId,
     });
 
     await Promise.all(

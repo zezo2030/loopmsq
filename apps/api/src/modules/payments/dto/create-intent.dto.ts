@@ -14,6 +14,7 @@ import {
 } from 'class-validator';
 import { PaymentMethod } from '../../../database/entities/payment.entity';
 import { Type } from 'class-transformer';
+import { RewardChoiceDto } from '../../rewards/dto/reward.dto';
 
 class PaymentOfferAddOnDto {
   @ApiProperty({
@@ -105,6 +106,14 @@ export class CreatePaymentIntentDto {
   @IsBoolean()
   acceptedTerms?: boolean;
 
+  @ApiPropertyOptional({
+    description:
+      'Coupon code for pay-first offer/subscription flows (validated at intent, redeemed after payment)',
+  })
+  @IsOptional()
+  @IsString()
+  couponCode?: string;
+
   @ApiPropertyOptional({ type: 'object', additionalProperties: true })
   @IsOptional()
   @IsObject()
@@ -155,6 +164,16 @@ export class CreatePaymentIntentDto {
     acceptedTerms: boolean;
     couponCode?: string;
   };
+
+  @ApiPropertyOptional({
+    description:
+      'Keep the earned reward (see POST /rewards/preview) or gift it to a phone number',
+    type: RewardChoiceDto,
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => RewardChoiceDto)
+  reward?: RewardChoiceDto;
 
   @ApiProperty({ enum: PaymentMethod })
   @IsEnum(PaymentMethod)

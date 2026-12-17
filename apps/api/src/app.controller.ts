@@ -1,4 +1,12 @@
-import { Controller, Get, Header, Query, Res } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Header,
+  Headers,
+  Param,
+  Query,
+  Res,
+} from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import type { Response } from 'express';
@@ -96,11 +104,75 @@ export class AppController {
         details: [
           {
             appID: this.getIosAppId(),
-            paths: ['/gift/claim/*', '/gift/claim'],
+            paths: ['/gift/claim/*', '/gift/claim', '/c/*'],
           },
         ],
       },
     };
+  }
+
+  /** Public link behind WhatsApp template buttons: sends the phone to its app store. */
+  @Get('app')
+  @ApiOperation({ summary: 'Redirect to the app store for this device' })
+  getAppStoreRedirect(
+    @Headers('user-agent') userAgent: string | undefined,
+    @Res() res: Response,
+  ) {
+    return this.storeRedirect(userAgent, res);
+  }
+
+  /**
+   * WhatsApp campaign link. With the app installed the OS opens it (app/universal
+   * link) and the app keeps the code; otherwise this sends the phone to its store.
+   */
+  @Get('c/:code')
+  @ApiOperation({ summary: 'Campaign link: open the app or its store' })
+  getCampaignLink(
+    @Param('code') code: string,
+    @Headers('user-agent') userAgent: string | undefined,
+    @Res() res: Response,
+  ) {
+    const clean = /^[A-Za-z0-9_-]{1,50}$/.test(code) ? code : undefined;
+    return this.storeRedirect(userAgent, res, clean);
+  }
+
+  private storeRedirect(
+    userAgent: string | undefined,
+    res: Response,
+    code?: string,
+  ) {
+    const ua = userAgent || '';
+    const iosStoreUrl = this.getIosStoreUrl();
+    const androidStoreUrl = this.getAndroidStoreUrl();
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'User-Agent');
+    if (/iPhone|iPad|iPod/i.test(ua)) return res.redirect(302, iosStoreUrl);
+    if (/Android/i.test(ua)) return res.redirect(302, androidStoreUrl);
+
+    // Desktop or unknown device: offer both stores.
+    const esc = (v: string) =>
+      v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    return res.type('html').send(`<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>تطبيق كانتيك</title>
+    <style>
+      body { font-family: system-ui, sans-serif; display: flex; min-height: 100vh; margin: 0; align-items: center; justify-content: center; background: #f6f6f8; }
+      main { text-align: center; padding: 24px; }
+      a { display: block; margin: 12px auto; padding: 14px 24px; max-width: 260px; border-radius: 12px; background: #111; color: #fff; text-decoration: none; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>حمّل تطبيق كانتيك</h1>
+      ${code ? `<p>كود الخصم: <b dir="ltr">${esc(code)}</b></p>` : ''}
+      <a href="${esc(iosStoreUrl)}">App Store</a>
+      <a href="${esc(androidStoreUrl)}">Google Play</a>
+    </main>
+  </body>
+</html>`);
   }
 
   @Get('gift/claim')

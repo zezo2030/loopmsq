@@ -37,7 +37,11 @@ import { User } from '../../database/entities/user.entity';
 import { instanceToPlain } from 'class-transformer';
 import { OfferQuoteDto } from './dto/offer-quote.dto';
 import { CreateOfferBookingDto } from './dto/create-offer-booking.dto';
-import { CouponsService } from '../coupons/coupons.service';
+import {
+  CouponsService,
+  offerCouponProductType,
+} from '../coupons/coupons.service';
+import type { CouponProductType } from '../../database/entities/coupon.entity';
 import { EncryptionService } from '../../utils/encryption.util';
 
 type OfferBookingListFilters = {
@@ -92,6 +96,7 @@ export class OfferBookingsService {
     amount: number,
     branchId?: string | null,
     userId?: string,
+    product?: { productType: CouponProductType; productId?: string | null },
   ): Promise<{ discount: number; finalAmount: number }> {
     if (!couponCode || !couponCode.trim()) {
       return { discount: 0, finalAmount: amount };
@@ -99,6 +104,7 @@ export class OfferBookingsService {
     const preview = await this.couponsService.preview(couponCode.trim(), amount, {
       branchId: branchId || undefined,
       userId,
+      ...product,
     });
     if (!preview.valid) {
       throw new BadRequestException('Invalid or expired coupon code');
@@ -145,6 +151,10 @@ export class OfferBookingsService {
       grossTotal,
       offer.branchId,
       userId,
+      {
+        productType: offerCouponProductType(offer.offerCategory),
+        productId: offer.id,
+      },
     );
 
     return {
@@ -226,6 +236,10 @@ export class OfferBookingsService {
         grossTotal,
         offer.branchId,
         userId,
+        {
+          productType: offerCouponProductType(offer.offerCategory),
+          productId: offer.id,
+        },
       );
 
     // Create offer snapshot
@@ -274,6 +288,8 @@ export class OfferBookingsService {
         amount: grossTotal,
         reference: savedBooking.id,
         branchId: offer.branchId || undefined,
+        productType: offerCouponProductType(offer.offerCategory),
+        productId: offer.id,
       });
 
       this.logger.log(

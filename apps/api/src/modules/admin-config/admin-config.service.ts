@@ -2,8 +2,18 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { RedisService } from '../../utils/redis.service';
 import { EncryptionService } from '../../utils/encryption.util';
 import { UpdateSmsConfigDto } from './dto/update-sms-config.dto';
+import { TestWhatsAppTemplateDto } from './dto/test-whatsapp-template.dto';
+import type {
+  WhatsAppTemplateKey,
+  WhatsAppTemplateRef,
+} from '../notifications/providers/whatsapp.provider';
+import { isValidSaudiPhone } from '../../utils/phone.util';
 import { UpdateOtpConfigDto } from './dto/update-otp-config.dto';
 import { NotificationsService } from '../notifications/notifications.service';
+import {
+  DEFAULT_PRIVATE_EVENT_PRICING,
+  PrivateEventPricingConfig,
+} from '../events/private-event-pricing';
 
 type SmsConfig = {
   enabled: boolean;
@@ -11,6 +21,9 @@ type SmsConfig = {
   whatsappAccessToken?: string;
   whatsappPhoneNumberId?: string;
   publicContactWhatsappPhone?: string;
+  templates?: Partial<
+    Record<WhatsAppTemplateKey, Partial<WhatsAppTemplateRef>>
+  >;
 };
 
 type OtpConfig = {
@@ -21,7 +34,7 @@ type OtpConfig = {
   rateMaxAttempts: number;
 };
 
-type PrivateEventTermsConfig = {
+type PrivateEventTermsConfig = PrivateEventPricingConfig & {
   terms: string[];
 };
 
@@ -114,6 +127,7 @@ export class AdminConfigService {
       whatsappAccessToken: current.whatsappAccessToken,
       whatsappPhoneNumberId: current.whatsappPhoneNumberId,
       publicContactWhatsappPhone: current.publicContactWhatsappPhone,
+      templates: current.templates,
     };
 
     if (dto.enabled !== undefined) next.enabled = dto.enabled;
@@ -123,6 +137,14 @@ export class AdminConfigService {
     }
     if (dto.publicContactWhatsappPhone !== undefined) {
       next.publicContactWhatsappPhone = dto.publicContactWhatsappPhone;
+    }
+    if (dto.templates) {
+      const templates = { ...(current.templates ?? {}) };
+      for (const key of ['campaign', 'ticket', 'reward'] as const) {
+        const t = dto.templates[key];
+        if (t) templates[key] = { ...templates[key], ...t };
+      }
+      next.templates = templates;
     }
     if (dto.whatsappAccessToken) {
       next.whatsappAccessToken = this.encryption.encrypt(
@@ -182,6 +204,28 @@ export class AdminConfigService {
     return { success: true };
   }
 
+  /** Queues one template message (logged as source "test") and returns its log id. */
+  async testWhatsAppTemplate(
+    dto: TestWhatsAppTemplateDto,
+  ): Promise<{ id: string }> {
+    if (!isValidSaudiPhone(dto.to)) {
+      throw new BadRequestException('Invalid Saudi mobile number');
+    }
+    const [id] = await this.notifications.queueWhatsAppTemplates({
+      source: 'test',
+      template: { name: dto.name, lang: dto.lang },
+      recipients: [
+        {
+          phone: dto.to,
+          bodyParams: dto.bodyParams,
+          headerImageUrl: dto.headerImageUrl,
+          buttons: dto.buttons,
+        },
+      ],
+    });
+    return { id };
+  }
+
   async getOtpConfig(): Promise<OtpConfig> {
     const cfg = (await this.redis.get(this.otpKey)) as OtpConfig | null;
     return (
@@ -216,10 +260,18 @@ export class AdminConfigService {
   async getPrivateEventTermsConfig(): Promise<PrivateEventTermsConfig> {
     const cfg = (await this.redis.get(
       this.privateEventTermsKey,
-    )) as PrivateEventTermsConfig | null;
+    )) as Partial<PrivateEventTermsConfig> | null;
     const terms = this.sanitizeTerms(cfg?.terms);
+    const pricing = { ...DEFAULT_PRIVATE_EVENT_PRICING };
+    for (const key of Object.keys(
+      pricing,
+    ) as (keyof PrivateEventPricingConfig)[]) {
+      const value = Number(cfg?.[key]);
+      if (cfg?.[key] != null && Number.isFinite(value)) pricing[key] = value;
+    }
 
     return {
+      ...pricing,
       terms:
         terms.length > 0
           ? terms
@@ -227,17 +279,26 @@ export class AdminConfigService {
     };
   }
 
-  async updatePrivateEventTermsConfig(dto: {
-    terms?: string[];
-  }): Promise<PrivateEventTermsConfig> {
-    const terms = this.sanitizeTerms(dto.terms);
-    if (terms.length === 0) {
-      throw new BadRequestException(
-        'At least one private event term is required',
-      );
+  async updatePrivateEventTermsConfig(
+    dto: { terms?: string[] } & Partial<PrivateEventPricingConfig>,
+  ): Promise<PrivateEventTermsConfig> {
+    const current = await this.getPrivateEventTermsConfig();
+    const next: PrivateEventTermsConfig = { ...current };
+    if (dto.terms !== undefined) {
+      const terms = this.sanitizeTerms(dto.terms);
+      if (terms.length === 0) {
+        throw new BadRequestException(
+          'At least one private event term is required',
+        );
+      }
+      next.terms = terms;
+    }
+    for (const key of Object.keys(
+      DEFAULT_PRIVATE_EVENT_PRICING,
+    ) as (keyof PrivateEventPricingConfig)[]) {
+      if (dto[key] !== undefined) next[key] = Number(dto[key]);
     }
 
-    const next: PrivateEventTermsConfig = { terms };
     await this.redis.set(this.privateEventTermsKey, next);
     return next;
   }
@@ -256,7 +317,8 @@ export class AdminConfigService {
     const next: AppVersionConfig = { ...current };
 
     if (dto.enabled !== undefined) next.enabled = dto.enabled;
-    if (dto.serverEnforced !== undefined) next.serverEnforced = dto.serverEnforced;
+    if (dto.serverEnforced !== undefined)
+      next.serverEnforced = dto.serverEnforced;
     if (dto.blockLegacy !== undefined) next.blockLegacy = dto.blockLegacy;
     if (dto.minRequiredVersionAndroid !== undefined) {
       next.minRequiredVersionAndroid = dto.minRequiredVersionAndroid;

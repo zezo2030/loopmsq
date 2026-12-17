@@ -24,6 +24,7 @@ import { AdminNotificationsModule } from '../admin-notifications/admin-notificat
 import { CouponsModule } from '../coupons/coupons.module';
 import { InvoicingModule } from '../invoicing/invoicing.module';
 import { ReferralsModule } from '../referrals/referrals.module';
+import { RewardsModule } from '../rewards/rewards.module';
 
 @Module({
   imports: [
@@ -44,6 +45,7 @@ import { ReferralsModule } from '../referrals/referrals.module';
     CouponsModule,
     InvoicingModule,
     ReferralsModule,
+    RewardsModule,
   ],
   controllers: [PaymentsController],
   providers: [PaymentsService, RedisService, MoyasarService, QRCodeService],

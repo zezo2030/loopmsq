@@ -1,0 +1,314 @@
+import { CouponPhone } from '../../database/entities/coupon-phone.entity';
+import { Payment, PaymentStatus } from '../../database/entities/payment.entity';
+import { RewardRule } from '../../database/entities/reward-rule.entity';
+import { hashCouponPhone } from '../coupons/coupons.service';
+import {
+  RewardContext,
+  RewardsService,
+  rewardLabel,
+  ruleApplies,
+} from './rewards.service';
+
+const rule = (over: Partial<RewardRule> = {}): RewardRule =>
+  ({
+    id: 'r1',
+    name: 'اشترِ 3 واحصل على واحد',
+    isActive: true,
+    branchIds: null,
+    conditionProductType: 'ticket',
+    conditionProductId: null,
+    conditionQuantity: 3,
+    minAmount: null,
+    rewardType: 'free',
+    rewardValue: null,
+    rewardProductType: 'ticket',
+    rewardProductId: null,
+    ticketHours: 2,
+    beneficiary: 'both',
+    validityDays: 30,
+    perCustomerLimit: null,
+    startsAt: null,
+    endsAt: null,
+    imageUrl: '/uploads/gift.png',
+    createdBy: 'admin1',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...over,
+  }) as RewardRule;
+
+const ctx = (over: Partial<RewardContext> = {}): RewardContext => ({
+  branchId: 'b1',
+  productType: 'ticket',
+  quantity: 3,
+  amount: 150,
+  ...over,
+});
+
+describe('ruleApplies', () => {
+  it('buy 3 get 1: rewards at 3, not at 2', () => {
+    expect(ruleApplies(rule(), ctx({ quantity: 2 }))).toBe(false);
+    expect(ruleApplies(rule(), ctx({ quantity: 3 }))).toBe(true);
+    expect(ruleApplies(rule(), ctx({ quantity: 5 }))).toBe(true);
+  });
+
+  it('checks branch, product, minimum, schedule and active', () => {
+    expect(ruleApplies(rule({ branchIds: ['b2'] }), ctx())).toBe(false);
+    expect(ruleApplies(rule({ branchIds: ['b1', 'b2'] }), ctx())).toBe(true);
+    expect(ruleApplies(rule(), ctx({ productType: 'offer' }))).toBe(false);
+    const p = rule({ conditionProductType: 'offer', conditionProductId: 'p1' });
+    expect(ruleApplies(p, ctx({ productType: 'offer', productId: 'p2' }))).toBe(
+      false,
+    );
+    expect(ruleApplies(p, ctx({ productType: 'offer', productId: 'p1' }))).toBe(
+      true,
+    );
+    expect(ruleApplies(rule({ minAmount: 200 }), ctx())).toBe(false);
+    expect(ruleApplies(rule({ minAmount: 150 }), ctx())).toBe(true);
+    const past = new Date(Date.now() - 1000);
+    const future = new Date(Date.now() + 86_400_000);
+    expect(ruleApplies(rule({ endsAt: past }), ctx())).toBe(false);
+    expect(ruleApplies(rule({ startsAt: future }), ctx())).toBe(false);
+    expect(ruleApplies(rule({ isActive: false }), ctx())).toBe(false);
+  });
+
+  it('labels the reward for the gift message', () => {
+    expect(rewardLabel(rule())).toBe('تذكرة دخول مجانية');
+    expect(
+      rewardLabel(
+        rule({
+          rewardType: 'percentage',
+          rewardValue: 20,
+          rewardProductType: 'offer',
+        }),
+      ),
+    ).toBe('خصم 20% على العروض');
+  });
+});
+
+describe('RewardsService', () => {
+  const payment = (metadata: any = null) =>
+    ({
+      id: 'pay1',
+      status: PaymentStatus.COMPLETED,
+      amount: 150,
+      bookingId: 'bk1',
+      metadata,
+    }) as unknown as Payment;
+
+  function setup(opts: {
+    rules?: RewardRule[];
+    granted?: number;
+    payment?: Payment;
+    existing?: boolean;
+  }) {
+    const saved: any[] = [];
+    const rules = { find: jest.fn().mockResolvedValue(opts.rules ?? [rule()]) };
+    const grants = {
+      count: jest.fn().mockResolvedValue(opts.granted ?? 0),
+      exists: jest.fn().mockResolvedValue(!!opts.existing),
+      create: jest.fn((x) => x),
+      save: jest.fn(async (x) => {
+        x.id ??= 'g1';
+        return x;
+      }),
+      delete: jest.fn(),
+      update: jest.fn(),
+    };
+    const m = {
+      create: jest.fn((_e, x) => x),
+      save: jest.fn(async (x) => {
+        saved.push(x);
+        return { ...x, id: 'c1' };
+      }),
+      insert: jest.fn(),
+    };
+    const dataSource = {
+      getRepository: jest.fn((e) =>
+        e === Payment
+          ? { findOne: jest.fn().mockResolvedValue(opts.payment ?? payment()) }
+          : { findOne: jest.fn().mockResolvedValue({ name: 'سارة' }) },
+      ),
+      query: jest.fn(async (sql: string) =>
+        sql.includes('FROM bookings')
+          ? [{ userId: 'u1', branchId: 'b1', quantity: 3 }]
+          : [],
+      ),
+      transaction: jest.fn((cb) => cb(m)),
+    };
+    const bookings = {
+      createFreeTicketForAdmin: jest
+        .fn()
+        .mockResolvedValue({ booking: { id: 'fb1' }, tickets: [] }),
+    };
+    const notifications = {
+      queueWhatsAppTemplates: jest.fn().mockResolvedValue(['wa1']),
+    };
+    const config = { get: jest.fn() };
+    const service = new RewardsService(
+      rules as any,
+      grants as any,
+      dataSource as any,
+      bookings as any,
+      notifications as any,
+      {} as any,
+      config as any,
+    );
+    return { service, grants, m, saved, bookings, notifications };
+  }
+
+  it('keep + free ticket: issues a ticket that expires with the reward', async () => {
+    const { service, bookings, grants } = setup({});
+    const g = await service.grantForPayment('pay1');
+    expect(g).toMatchObject({ choice: 'keep', bookingId: 'fb1', userId: 'u1' });
+    const [admin, dto, opts] = bookings.createFreeTicketForAdmin.mock.calls[0];
+    expect(admin).toBe('admin1');
+    expect(dto).toMatchObject({ userId: 'u1', branchId: 'b1', persons: 1 });
+    expect(opts.metadata.expiresAt).toBe(g!.expiresAt.toISOString());
+    const days = (g!.expiresAt.getTime() - Date.now()) / 86_400_000;
+    expect(Math.round(days)).toBe(30);
+    expect(grants.save).toHaveBeenCalledTimes(2);
+  });
+
+  it('keep + discount: personal one-use reward coupon', async () => {
+    const { service, saved, notifications } = setup({
+      rules: [
+        rule({
+          rewardType: 'percentage',
+          rewardValue: 50,
+          rewardProductType: 'offer',
+          rewardProductId: 'op1',
+        }),
+      ],
+    });
+    const g = await service.grantForPayment('pay1');
+    expect(g?.couponId).toBe('c1');
+    expect(saved[0]).toMatchObject({
+      kind: 'reward',
+      audience: 'user',
+      targetUserId: 'u1',
+      usageLimit: 1,
+      perUserLimit: 1,
+      discountType: 'percentage',
+      discountValue: 50,
+      productTypes: ['offer'],
+      productIds: ['op1'],
+      autoApply: true,
+    });
+    expect(notifications.queueWhatsAppTemplates).not.toHaveBeenCalled();
+  });
+
+  it('gift: coupon tied to the recipient number and a WhatsApp message', async () => {
+    const { service, saved, m, notifications, grants } = setup({
+      payment: payment({
+        reward: {
+          choice: 'gift',
+          name: 'نورة',
+          phone: '0551234567',
+          message: 'كل عام\nوأنت بخير',
+        },
+      }),
+    });
+    const g = await service.grantForPayment('pay1');
+    expect(g).toMatchObject({
+      choice: 'gift',
+      recipientPhoneHash: hashCouponPhone('+966551234567'),
+      message: 'كل عام وأنت بخير',
+    });
+    expect(saved[0]).toMatchObject({
+      audience: 'phone_list',
+      targetUserId: null,
+      discountValue: 100,
+      productTypes: ['ticket'],
+    });
+    expect(m.insert).toHaveBeenCalledWith(CouponPhone, {
+      couponId: 'c1',
+      phoneHash: hashCouponPhone('+966551234567'),
+    });
+    const sent = notifications.queueWhatsAppTemplates.mock.calls[0][0];
+    expect(sent).toMatchObject({ source: 'reward', template: 'reward' });
+    expect(sent.recipients[0]).toMatchObject({
+      phone: '+966551234567',
+      headerImageUrl: 'https://kinetic-app-sa.org/uploads/gift.png',
+    });
+    expect(sent.recipients[0].bodyParams.slice(0, 3)).toEqual([
+      'سارة',
+      'تذكرة دخول مجانية',
+      'كل عام وأنت بخير',
+    ]);
+    expect(grants.update).toHaveBeenCalledWith('g1', {
+      whatsappMessageId: 'wa1',
+    });
+  });
+
+  it('a self-only rule keeps the reward even when a gift was asked', async () => {
+    const { service, notifications } = setup({
+      rules: [rule({ beneficiary: 'self' })],
+      payment: payment({ reward: { choice: 'gift', phone: '0551234567' } }),
+    });
+    const g = await service.grantForPayment('pay1');
+    expect(g?.choice).toBe('keep');
+    expect(notifications.queueWhatsAppTemplates).not.toHaveBeenCalled();
+  });
+
+  it('per-customer limit stops further rewards', async () => {
+    const { service, bookings } = setup({
+      rules: [rule({ perCustomerLimit: 2 })],
+      granted: 2,
+    });
+    expect(await service.grantForPayment('pay1')).toBeNull();
+    expect(bookings.createFreeTicketForAdmin).not.toHaveBeenCalled();
+  });
+
+  it('below the count, or already granted for the payment, gives nothing', async () => {
+    const few = setup({ rules: [rule({ conditionQuantity: 4 })] });
+    expect(await few.service.grantForPayment('pay1')).toBeNull();
+    const again = setup({ existing: true });
+    expect(await again.service.grantForPayment('pay1')).toBeNull();
+    expect(again.bookings.createFreeTicketForAdmin).not.toHaveBeenCalled();
+  });
+
+  it('a failed issue releases the claim so a later confirm retries', async () => {
+    const { service, bookings, grants } = setup({});
+    bookings.createFreeTicketForAdmin.mockRejectedValue(new Error('boom'));
+    expect(await service.grantForPayment('pay1')).toBeNull();
+    expect(grants.delete).toHaveBeenCalledWith('g1');
+  });
+
+  it('preview returns the reward the purchase would earn', async () => {
+    const { service } = setup({});
+    const res = await service.preview('u1', {
+      branchId: 'b1',
+      productType: 'ticket',
+      quantity: 3,
+      amount: 150,
+    });
+    expect(res.reward).toMatchObject({
+      ruleId: 'r1',
+      label: 'تذكرة دخول مجانية',
+      beneficiary: 'both',
+    });
+    const none = await service.preview('u1', {
+      branchId: 'b1',
+      productType: 'ticket',
+      quantity: 2,
+      amount: 100,
+    });
+    expect(none.reward).toBeNull();
+  });
+
+  it('offers lists the live rules for a branch and product, described', async () => {
+    const { service } = setup({
+      rules: [
+        rule(),
+        rule({ id: 'r2', branchIds: ['b2'] }),
+        rule({ id: 'r3', endsAt: new Date(Date.now() - 1000) }),
+        rule({ id: 'r4', conditionProductId: 'p9' }),
+      ],
+    });
+    const res = await service.offers({ branchId: 'b1', productId: 'p1' });
+    expect(res.map((r) => r.id)).toEqual(['r1']);
+    expect(res[0].description).toBe(
+      'اشترِ 3 من التذاكر واحصل على تذكرة دخول مجانية',
+    );
+  });
+});

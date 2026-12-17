@@ -53,11 +53,36 @@ describe('AdminConfigService', () => {
     expect(redis.set).toHaveBeenCalled();
   });
 
+  it('returns default private event pricing and updates it without touching terms', async () => {
+    expect(await service.getPrivateEventTermsConfig()).toMatchObject({
+      maxPersons: 15,
+      includedPersons: 10,
+      extraPersonPrice: 35,
+      baseHallRentalPrice: 200,
+      depositPercentage: 20,
+    });
+
+    await service.updatePrivateEventTermsConfig({ terms: ['term'] });
+    const result = await service.updatePrivateEventTermsConfig({
+      maxPersons: 20,
+      extraPersonPrice: 40,
+    });
+
+    expect(result).toMatchObject({
+      terms: ['term'],
+      maxPersons: 20,
+      includedPersons: 10,
+      extraPersonPrice: 40,
+    });
+    expect(await service.getPrivateEventTermsConfig()).toEqual(result);
+  });
+
   it('queues a WhatsApp gift template test with Arabic payload', async () => {
     await service.testGiftTemplate({
       to: '+966500000000',
       senderName: '\u0623\u062d\u0645\u062f',
-      productTitle: '\u0627\u0634\u062a\u0631\u0627\u0643 \u0634\u0647\u0631\u064a',
+      productTitle:
+        '\u0627\u0634\u062a\u0631\u0627\u0643 \u0634\u0647\u0631\u064a',
       branchName: '\u0641\u0631\u0639 \u0627\u0644\u0631\u064a\u0627\u0636',
       claimUrl: 'https://example.com/gift/claim?token=abc',
     });
@@ -67,7 +92,8 @@ describe('AdminConfigService', () => {
       to: { phone: '+966500000000' },
       data: {
         senderName: '\u0623\u062d\u0645\u062f',
-        productTitle: '\u0627\u0634\u062a\u0631\u0627\u0643 \u0634\u0647\u0631\u064a',
+        productTitle:
+          '\u0627\u0634\u062a\u0631\u0627\u0643 \u0634\u0647\u0631\u064a',
         branchName: '\u0641\u0631\u0639 \u0627\u0644\u0631\u064a\u0627\u0636',
         claimUrl: 'https://example.com/gift/claim?token=abc',
         deepLinkUrl: 'https://example.com/gift/claim?token=abc',

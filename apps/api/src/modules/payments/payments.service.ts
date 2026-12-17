@@ -52,7 +52,11 @@ import { QRCodeService } from '../../utils/qr-code.service';
 import { resolveEventTicketWindow } from '../../utils/event-ticket-window.util';
 import { OfferBookingsService } from '../offer-bookings/offer-bookings.service';
 import { SubscriptionPurchasesService } from '../subscription-purchases/subscription-purchases.service';
-import { CouponsService } from '../coupons/coupons.service';
+import {
+  CouponsService,
+  offerCouponProductType,
+} from '../coupons/coupons.service';
+import type { CouponProductType } from '../../database/entities/coupon.entity';
 import { InvoiceQueueService } from '../invoicing/invoice-queue.service';
 import {
   OfferBooking,
@@ -84,8 +88,10 @@ import {
   WhatsAppStatus,
 } from '../../database/entities/gift-order.entity';
 import { TripsService } from '../trips/trips.service';
+import { EventsService } from '../events/events.service';
 import { GiftOrdersService } from '../gift-orders/gift-orders.service';
 import { ReferralsService } from '../referrals/referrals.service';
+import { RewardsService } from '../rewards/rewards.service';
 
 @Injectable()
 export class PaymentsService {
@@ -104,6 +110,7 @@ export class PaymentsService {
     private readonly loyalty: LoyaltyService,
     @Inject(forwardRef(() => TripsService))
     private readonly tripsService: TripsService,
+    private readonly eventsService: EventsService,
     @Inject(forwardRef(() => GiftOrdersService))
     private readonly giftOrdersService?: GiftOrdersService,
     private readonly realtime?: RealtimeGateway,
@@ -118,6 +125,8 @@ export class PaymentsService {
     private readonly invoiceQueue?: InvoiceQueueService,
     @Optional()
     private readonly referralsService?: ReferralsService,
+    @Optional()
+    private readonly rewards?: RewardsService,
   ) {}
 
   /**
@@ -184,6 +193,79 @@ export class PaymentsService {
       .slice(0, 32);
   }
 
+  /** Validate a pay-first coupon (incl. per-user limit) before the charge. */
+  private async previewPayFirstCoupon(
+    code: string | undefined | null,
+    amount: number,
+    branchId: string | null | undefined,
+    userId: string,
+    product: { productType: CouponProductType; productId?: string | null },
+  ): Promise<{ code: string | null; discount: number; finalAmount: number }> {
+    const trimmed = code?.trim();
+    if (!trimmed || amount <= 0) {
+      return { code: null, discount: 0, finalAmount: amount };
+    }
+    if (!this.couponsService) {
+      throw new BadRequestException('Coupons service not available');
+    }
+    const preview = await this.couponsService.preview(trimmed, amount, {
+      branchId: branchId || undefined,
+      userId,
+      ...product,
+    });
+    if (!preview.valid) {
+      throw new BadRequestException('Invalid or expired coupon code');
+    }
+    const discount = Number(preview.discountAmount ?? 0);
+    return {
+      code: trimmed,
+      discount,
+      finalAmount: Number(
+        preview.finalAmount ?? Math.max(0, amount - discount),
+      ),
+    };
+  }
+
+  /**
+   * Record a coupon redemption inside the post-payment transaction (idempotent
+   * on reference). Never throws: a recording issue must not roll back a paid
+   * purchase; previewPayFirstCoupon at intent time is the enforcement gate.
+   */
+  private async redeemPayFirstCoupon(
+    manager: any,
+    params: {
+      code?: string | null;
+      userId: string;
+      amount: number;
+      reference: string;
+      branchId?: string | null;
+      productType: CouponProductType;
+      productId?: string | null;
+    },
+  ): Promise<void> {
+    if (!params.code || !this.couponsService) return;
+    try {
+      await this.couponsService.redeem(
+        {
+          code: params.code,
+          userId: params.userId,
+          amount: Number(params.amount),
+          reference: params.reference,
+          branchId: params.branchId || undefined,
+          productType: params.productType,
+          productId: params.productId,
+        },
+        manager,
+      );
+    } catch (e) {
+      this.logger.warn(
+        `Coupon redemption recording failed (ref=${params.reference}): ${
+          e?.message || e
+        }`,
+      );
+    }
+  }
+
   private getPendingFlowContext(payment: Payment): Record<string, any> | null {
     const context = this.normalizePaymentJson(payment.webhookData);
     if (!context) return null;
@@ -196,9 +278,7 @@ export class PaymentsService {
    * Payment rows do not store userId; ownership lives on the linked entity
    * or in deferred-flow webhookData.
    */
-  private async resolvePaymentUserId(
-    payment: Payment,
-  ): Promise<string | null> {
+  private async resolvePaymentUserId(payment: Payment): Promise<string | null> {
     const ctx = this.getPendingFlowContext(payment);
     if (ctx?.userId && typeof ctx.userId === 'string') {
       return ctx.userId;
@@ -589,7 +669,12 @@ export class PaymentsService {
       (sum, item) => sum + item.price * item.quantity,
       0,
     );
-    const totalPrice = subtotal + addonsTotal;
+    const grossTotal = subtotal + addonsTotal;
+    // Discount was validated at intent time and is already reflected in the charge.
+    const totalPrice = Math.max(
+      0,
+      grossTotal - Number(context.couponDiscount ?? 0),
+    );
 
     const buildOfferTypeSummary = () => {
       if (offer.offerCategory === OfferCategory.HOUR_BASED) {
@@ -645,6 +730,16 @@ export class PaymentsService {
     });
 
     const savedBooking = await bookingRepo.save(booking);
+
+    await this.redeemPayFirstCoupon(queryRunner.manager, {
+      code: context.couponCode,
+      userId,
+      amount: grossTotal,
+      reference: savedBooking.id,
+      branchId: offer.branchId,
+      productType: offerCouponProductType(offer.offerCategory),
+      productId: offer.id,
+    });
 
     const createTicket = async (ticketKind: OfferTicketKind) => {
       const provisionalQrToken = this.qrCodeService!.generateOfferTicketToken(
@@ -716,20 +811,8 @@ export class PaymentsService {
         'Subscription terms and conditions must be accepted',
       );
     }
-
-    const existingActive = await purchaseRepo.findOne({
-      where: {
-        userId,
-        branchId: plan.branchId,
-        status: SubscriptionPurchaseStatus.ACTIVE,
-        paymentStatus: SubscriptionPurchasePaymentStatus.COMPLETED,
-      },
-    });
-    if (existingActive) {
-      throw new BadRequestException(
-        'User already has an active subscription in this branch',
-      );
-    }
+    // The "already has an active subscription" rule is enforced in createIntent,
+    // before the user is charged.
 
     const totalHours = plan.totalHours != null ? Number(plan.totalHours) : null;
     const dailyHoursLimit =
@@ -780,7 +863,17 @@ export class PaymentsService {
       },
     });
 
-    return purchaseRepo.save(purchase);
+    const savedPurchase = await purchaseRepo.save(purchase);
+    await this.redeemPayFirstCoupon(queryRunner.manager, {
+      code: context.couponCode,
+      userId,
+      amount: Number(context.couponGrossAmount ?? plan.price),
+      reference: savedPurchase.id,
+      branchId: plan.branchId,
+      productType: 'subscription',
+      productId: plan.id,
+    });
+    return savedPurchase;
   }
 
   /**
@@ -840,7 +933,10 @@ export class PaymentsService {
     if (normalized.includes('3DS')) {
       return 'فشل التحقق من البطاقة مع البنك. تأكد من رمز التحقق المرسل من بنكك ثم أعد المحاولة.';
     }
-    if (normalized.includes('WITHDRAWAL LIMIT') || normalized.includes('LIMIT')) {
+    if (
+      normalized.includes('WITHDRAWAL LIMIT') ||
+      normalized.includes('LIMIT')
+    ) {
       return 'تم تجاوز حد الشراء المسموح على البطاقة. راجع بنكك أو استخدم بطاقة أخرى.';
     }
     if (normalized.includes('COUNTRY NOT ALLOWED')) {
@@ -882,7 +978,12 @@ export class PaymentsService {
         ...(payment.gatewayResponse || {}),
         duplicateCharges: [
           ...existing,
-          { id: chargeId, status, amount, detectedAt: new Date().toISOString() },
+          {
+            id: chargeId,
+            status,
+            amount,
+            detectedAt: new Date().toISOString(),
+          },
         ],
       };
       await this.paymentRepository.save(payment);
@@ -952,6 +1053,19 @@ export class PaymentsService {
     return userMessage;
   }
 
+  /** Reports split Apple Pay out by Moyasar's source type: the method enum has no such value. */
+  private recordGatewaySource(
+    payment: Payment,
+    source?: MoyasarPaymentSource | null,
+  ): void {
+    if (!source?.type) return;
+    payment.gatewayResponse = {
+      ...(payment.gatewayResponse || {}),
+      sourceType: source.type,
+      company: source.company ?? null,
+    };
+  }
+
   private async withPaymentLock<T>(
     lockKey: string,
     busyMessage: string,
@@ -994,7 +1108,10 @@ export class PaymentsService {
     );
   }
 
-  private async createIntentUnlocked(userId: string, dto: CreatePaymentIntentDto) {
+  private async createIntentUnlocked(
+    userId: string,
+    dto: CreatePaymentIntentDto,
+  ) {
     let booking: Booking | null = null;
     let eventRequest: EventRequest | null = null;
     let tripRequest: SchoolTripRequest | null = null;
@@ -1273,8 +1390,19 @@ export class PaymentsService {
         0,
       );
 
+      const coupon = await this.previewPayFirstCoupon(
+        dto.couponCode,
+        Number(offer.price) + addonsTotal,
+        offer.branchId,
+        userId,
+        {
+          productType: offerCouponProductType(offer.offerCategory),
+          productId: offer.id,
+        },
+      );
+
       customerUser = { id: userId } as any;
-      amountToPay = Number(offer.price) + addonsTotal;
+      amountToPay = coupon.finalAmount;
       deferredFlowContext = {
         flowType: 'offer_product',
         userId,
@@ -1282,6 +1410,8 @@ export class PaymentsService {
         addOns: dto.addOns || [],
         contactPhone: dto.contactPhone || null,
         acceptedTerms: true,
+        couponCode: coupon.code,
+        couponDiscount: coupon.discount,
       };
     } else if (dto.subscriptionPlanId) {
       if (!dto.acceptedTerms) {
@@ -1294,10 +1424,32 @@ export class PaymentsService {
           'Subscription purchases service not available',
         );
       }
-      // Must match app quote (loyalty free sixth purchase, etc.); previously used full plan.price only.
+      const plan = await this.dataSource
+        .getRepository(SubscriptionPlan)
+        .findOne({ where: { id: dto.subscriptionPlanId } });
+      if (!plan) throw new NotFoundException('Subscription plan not found');
+      // Reject before charging: after payment it would leave a paid, unfulfilled order.
+      const existingActive = await this.dataSource
+        .getRepository(SubscriptionPurchase)
+        .findOne({
+          where: {
+            userId,
+            branchId: plan.branchId,
+            status: SubscriptionPurchaseStatus.ACTIVE,
+            paymentStatus: SubscriptionPurchasePaymentStatus.COMPLETED,
+          },
+        });
+      if (existingActive) {
+        throw new BadRequestException(
+          'User already has an active subscription in this branch',
+        );
+      }
+      // Must match app quote (loyalty free sixth purchase, coupon); previously used full plan.price only.
       const quote = await this.subscriptionPurchasesService.getQuote(userId, {
         subscriptionPlanId: dto.subscriptionPlanId,
+        couponCode: dto.couponCode,
       });
+      const couponDiscount = Number(quote.couponDiscount ?? 0);
       customerUser = { id: userId } as any;
       amountToPay = Number(quote.totalPrice);
       deferredFlowContext = {
@@ -1307,6 +1459,9 @@ export class PaymentsService {
         acceptedTerms: true,
         loyaltyRewardApplied:
           !!quote.loyalty && quote.loyalty.isEligibleForFreePurchase === true,
+        // Only consume the coupon when it actually discounted the charge.
+        couponCode: couponDiscount > 0 ? quote.couponCode : null,
+        couponGrossAmount: Number(quote.totalPrice) + couponDiscount,
       };
     } else if (dto.giftOrderId) {
       const giftOrderRepo = this.dataSource.getRepository(GiftOrder);
@@ -1325,7 +1480,9 @@ export class PaymentsService {
         const batchTotal = await giftOrderRepo
           .createQueryBuilder('gift')
           .select('COALESCE(SUM(gift.total), 0)', 'total')
-          .where(`gift.metadata->>'batchId' = :batchId`, { batchId: giftBatchId })
+          .where(`gift.metadata->>'batchId' = :batchId`, {
+            batchId: giftBatchId,
+          })
           .andWhere('gift.senderUserId = :userId', { userId })
           .andWhere('gift.paymentStatus = :status', {
             status: GiftPaymentStatus.PENDING,
@@ -1344,7 +1501,7 @@ export class PaymentsService {
     } else if (dto.tripRequestPayload) {
       const quote = await this.tripsService.quotePayFirstSchoolTripIntent(
         userId,
-        dto.tripRequestPayload as Record<string, any>,
+        dto.tripRequestPayload,
       );
       customerUser = { id: userId } as any;
       amountToPay = quote.amountToPay;
@@ -1356,52 +1513,16 @@ export class PaymentsService {
         throw new BadRequestException('Terms and conditions must be accepted');
       }
 
-      // Slot availability check is done at confirm time; pricing validated below.
-
-      // Compute pricing (mirrors EventsService constants)
-      const BASE_HALL_PRICE = 200;
-      const DEPOSIT_PCT = 20;
-      const MAX_PERSONS = 7;
-      const FIXED_DURATION = 2;
-      const VALID_SLOTS = ['16:00-18:00', '19:00-21:00', '22:00-00:00'];
-
-      if (payload.persons > MAX_PERSONS) {
-        throw new BadRequestException(
-          `Private event booking allows up to ${MAX_PERSONS} persons only`,
-        );
-      }
-      if (
-        payload.durationHours !== FIXED_DURATION ||
-        !VALID_SLOTS.includes(payload.selectedTimeSlot)
-      ) {
-        throw new BadRequestException('Invalid private event time slot');
-      }
-
-      // Resolve add-ons subtotal from client-provided prices
-      const addOnsSubtotal = (payload.addOns || []).reduce(
-        (sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 1),
-        0,
-      );
-      const grossAmount =
-        Math.round((BASE_HALL_PRICE + addOnsSubtotal) * 100) / 100;
-      // Apply optional discount coupon to the event total.
-      let totalAmount = grossAmount;
-      if (payload.couponCode && this.couponsService) {
-        const preview = await this.couponsService.preview(
-          String(payload.couponCode).trim(),
-          grossAmount,
-          { branchId: payload.branchId, userId },
-        );
-        if (!preview.valid) {
-          throw new BadRequestException('Invalid or expired coupon code');
-        }
-        totalAmount =
-          Math.round(
-            Number(preview.finalAmount ?? grossAmount) * 100,
-          ) / 100;
-      }
-      const depositAmount =
-        Math.round((totalAmount * DEPOSIT_PCT) / 100 * 100) / 100;
+      // Slot availability check is done at confirm time. Pricing (persons
+      // limit, extra persons, catalog add-on prices) comes from EventsService.
+      const {
+        resolvedAddOns,
+        hallRentalPrice,
+        extraPersonsAmount,
+        addOnsSubtotal,
+        totalAmount,
+        depositAmount,
+      } = await this.eventsService.priceEventRequest(payload, userId);
 
       amountToPay =
         payload.paymentOption === 'deposit' ? depositAmount : totalAmount;
@@ -1410,13 +1531,14 @@ export class PaymentsService {
       deferredFlowContext = {
         flowType: 'event_request_pay_first',
         userId,
-        eventRequestPayload: payload,
+        eventRequestPayload: { ...payload, addOns: resolvedAddOns },
         totalAmount,
         depositAmount,
+        hallRentalPrice,
+        extraPersonsAmount,
         addOnsSubtotal,
       };
     } else {
-
       throw new BadRequestException(
         'A payable target or pay-first product id is required',
       );
@@ -1476,10 +1598,20 @@ export class PaymentsService {
     else if (eventRequest) uniqueId = eventRequest.id;
     else if (dto.tripRequestId) uniqueId = dto.tripRequestId;
     else if (dto.offerBookingId) uniqueId = dto.offerBookingId;
-    else if (dto.subscriptionPurchaseId)
-      uniqueId = dto.subscriptionPurchaseId;
-    else if (dto.offerProductId) uniqueId = dto.offerProductId;
-    else if (dto.subscriptionPlanId) uniqueId = dto.subscriptionPlanId;
+    else if (dto.subscriptionPurchaseId) uniqueId = dto.subscriptionPurchaseId;
+    // Pay-first products are not user-owned rows: scope the cache to the user
+    // and the priced inputs so a coupon (or another user) never gets a stale intent.
+    else if (dto.offerProductId)
+      uniqueId = `op_pf:${userId}:${this.stablePayloadHash({
+        offerProductId: dto.offerProductId,
+        addOns: dto.addOns,
+        couponCode: dto.couponCode,
+      })}`;
+    else if (dto.subscriptionPlanId)
+      uniqueId = `sp_pf:${userId}:${this.stablePayloadHash({
+        subscriptionPlanId: dto.subscriptionPlanId,
+        couponCode: dto.couponCode,
+      })}`;
     else if (dto.giftOrderId) uniqueId = dto.giftOrderId;
     else if (dto.eventRequestPayload)
       uniqueId = `ev_pf:${userId}:${this.stablePayloadHash(dto.eventRequestPayload)}`;
@@ -1535,6 +1667,9 @@ export class PaymentsService {
         paymentData.webhookData =
           this.serializePaymentJson(deferredFlowContext);
       }
+      if (dto.reward) {
+        paymentData.metadata = { reward: dto.reward };
+      }
 
       const payment = queryRunner.manager.create(Payment, paymentData);
 
@@ -1569,9 +1704,7 @@ export class PaymentsService {
         redirectUrl: null,
         provider: dto.method === PaymentMethod.SAMSUNG_PAY ? 'moyasar' : null,
         flowType:
-          dto.method === PaymentMethod.SAMSUNG_PAY
-            ? 'embedded_wallet'
-            : null,
+          dto.method === PaymentMethod.SAMSUNG_PAY ? 'embedded_wallet' : null,
         walletSessionData:
           dto.method === PaymentMethod.SAMSUNG_PAY
             ? {
@@ -1837,6 +1970,7 @@ export class PaymentsService {
       }
       // Catch-up: webhook may have completed the payment without awarding.
       await this.awardLoyaltyForPayment(payment, userId, payment.bookingId);
+      await this.rewards?.grantForPayment(payment.id);
       // Idempotent re-confirm: client still needs context ids for deep links.
       return {
         success: true,
@@ -1988,11 +2122,7 @@ export class PaymentsService {
       if (!walletLink) {
         throw new BadRequestException('Payment context id is missing');
       }
-      await this.walletService.deductWallet(
-        userId,
-        payment.amount,
-        walletLink,
-      );
+      await this.walletService.deductWallet(userId, payment.amount, walletLink);
     } else {
       const bypass = this.isPaymentBypassEnabled();
       if (!bypass) {
@@ -2036,6 +2166,7 @@ export class PaymentsService {
         }
 
         payment.gatewayRef = moyasarPaymentId;
+        this.recordGatewaySource(payment, moyasarPayment.source);
 
         // The client app labels every card as `credit_card`; recording the
         // network Moyasar actually charged is what makes a mada-specific
@@ -2169,7 +2300,10 @@ export class PaymentsService {
               ? EventRequestStatus.DEPOSIT_PAID
               : EventRequestStatus.CONFIRMED,
           quotedPrice: totalAmount,
-          hallRentalPrice: 200,
+          hallRentalPrice: Number(pendingFlowContext.hallRentalPrice ?? 200),
+          extraPersonsAmount: Number(
+            pendingFlowContext.extraPersonsAmount ?? 0,
+          ),
           addOnsSubtotal,
           totalAmount,
           paymentOption: ep.paymentOption,
@@ -2188,29 +2322,14 @@ export class PaymentsService {
         });
         await queryRunner.manager.save(payment);
 
-        // Record coupon redemption within the same transaction (idempotent on
-        // event request id). Swallow errors so a recording issue can't roll
-        // back an already-paid event.
-        if (ep.couponCode && this.couponsService) {
-          try {
-            await this.couponsService.redeem(
-              {
-                code: ep.couponCode,
-                userId,
-                amount: totalAmount,
-                reference: savedEventRequest.id,
-                branchId: ep.branchId,
-              },
-              queryRunner.manager,
-            );
-          } catch (e) {
-            this.logger.warn(
-              `Coupon redemption recording failed for event ${savedEventRequest.id}: ${
-                e?.message || e
-              }`,
-            );
-          }
-        }
+        await this.redeemPayFirstCoupon(queryRunner.manager, {
+          code: ep.couponCode,
+          userId,
+          amount: totalAmount,
+          reference: savedEventRequest.id,
+          branchId: ep.branchId,
+          productType: 'event',
+        });
 
         // Create Booking
         const newBooking = queryRunner.manager.create(Booking, {
@@ -2267,7 +2386,6 @@ export class PaymentsService {
           data: { bookingId: savedBooking.id },
           channels: ['sms', 'push'],
         });
-
       } else if (pendingFlowContext?.flowType === 'trip_request_pay_first') {
         const createdTrip =
           await this.tripsService.insertSchoolTripFromPayFirstConfirmation(
@@ -2307,7 +2425,9 @@ export class PaymentsService {
                 paymentStatus: GiftPaymentStatus.PAID,
                 whatsappMessageStatus: WhatsAppStatus.PENDING,
               })
-              .where(`metadata->>'batchId' = :batchId`, { batchId: giftBatchId })
+              .where(`metadata->>'batchId' = :batchId`, {
+                batchId: giftBatchId,
+              })
               .andWhere('"senderUserId" = :senderUserId', {
                 senderUserId: pendingFlowContext.userId,
               })
@@ -2602,6 +2722,7 @@ export class PaymentsService {
       if (this.referralsService) {
         await this.referralsService.processRefereePayment(userId, payment.id);
       }
+      await this.rewards?.grantForPayment(payment.id);
 
       // Realtime updates
       // this.realtime?.emitBookingUpdated(booking.id, { bookingId: booking.id, status: booking.status });
@@ -2614,7 +2735,6 @@ export class PaymentsService {
         tripRequestId: payment.tripRequestId ?? undefined,
         giftOrderId: payment.giftOrderId ?? undefined,
       };
-
     } catch (e) {
       if (transactionStarted) {
         await queryRunner.rollbackTransaction();
@@ -2680,7 +2800,7 @@ export class PaymentsService {
     //  1) data.metadata.paymentId (set by client when creating Moyasar payment)
     //  2) data.paymentId (legacy)
     //  3) lookup via gatewayRef = data.id (Moyasar's payment id)
-    const metadataPaymentId = (dto.data?.metadata as any)?.paymentId;
+    const metadataPaymentId = dto.data?.metadata?.paymentId;
     const moyasarPaymentId = dto.data?.id;
     const candidateInternalId = metadataPaymentId || dto.data?.paymentId;
 
@@ -2786,9 +2906,10 @@ export class PaymentsService {
             status?: string;
             amount?: number;
             currency?: string;
+            source?: MoyasarPaymentSource;
           };
           try {
-            verified = await this.moyasarService.retrievePayment(gatewayId!);
+            verified = await this.moyasarService.retrievePayment(gatewayId);
           } catch (e) {
             this.logger.error(
               `Webhook gateway verification failed for payment ${payment.id}: ${
@@ -2830,6 +2951,7 @@ export class PaymentsService {
               );
             }
           }
+          this.recordGatewaySource(payment, verified.source);
         }
 
         if (moyasarPaymentId) payment.gatewayRef = moyasarPaymentId;
@@ -3000,6 +3122,7 @@ export class PaymentsService {
             payment.id,
           );
         }
+        await this.rewards?.grantForPayment(payment.id);
 
         // Queue ZATCA e-invoice issuance (non-blocking) now that it's completed.
         this.queueEInvoice(payment.id);

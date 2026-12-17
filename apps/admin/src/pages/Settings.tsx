@@ -8,7 +8,7 @@ import {
   FileTextOutlined,
   MobileOutlined,
 } from '@ant-design/icons'
-import { Card, Form, Switch, Input, Button, message, Tabs, Space, Row, Col, Typography } from 'antd'
+import { Card, Form, Switch, Input, InputNumber, Button, message, Tabs, Space, Row, Col, Typography, Table, Tag, Tooltip } from 'antd'
 import { useTranslation } from 'react-i18next'
 import {
   getWhatsAppConfig,
@@ -17,14 +17,34 @@ import {
   updateOtpConfig,
   testWhatsApp,
   testGiftTemplate,
+  testWhatsAppTemplate,
+  getWhatsAppMessages,
   getPrivateEventTermsConfig,
   updatePrivateEventTermsConfig,
   getAppVersionConfig,
   updateAppVersionConfig,
   type OtpConfig,
+  type PrivateEventTermsConfig,
+  type WhatsAppMessageRow,
+  type WhatsAppTemplateKey,
 } from '../shared/api'
 
 const { Title, Text } = Typography
+
+// Mirrors DEFAULT_WHATSAPP_TEMPLATES in the API (used when a field is left empty).
+const DEFAULT_WA_TEMPLATES: Record<WhatsAppTemplateKey, { name: string; lang: string }> = {
+  campaign: { name: 'kinetic_app_campaign', lang: 'ar' },
+  ticket: { name: 'kinetic_free_ticket', lang: 'ar' },
+  reward: { name: 'kinetic_reward_gift', lang: 'ar' },
+}
+
+const WA_STATUS_COLOR: Record<WhatsAppMessageRow['status'], string> = {
+  queued: 'default',
+  sent: 'blue',
+  delivered: 'cyan',
+  read: 'green',
+  failed: 'red',
+}
 
 const sectionBox: CSSProperties = {
   border: '1px solid var(--border-color)',
@@ -65,6 +85,19 @@ export default function Settings() {
   const [loading, setLoading] = useState(false)
   const [privateEventTermsLoading, setPrivateEventTermsLoading] = useState(false)
   const [appVersionLoading, setAppVersionLoading] = useState(false)
+  const [waMessages, setWaMessages] = useState<WhatsAppMessageRow[]>([])
+  const [waMessagesLoading, setWaMessagesLoading] = useState(false)
+
+  const loadWaMessages = async () => {
+    setWaMessagesLoading(true)
+    try {
+      setWaMessages((await getWhatsAppMessages(20)).items)
+    } catch {
+      /* table stays as it was */
+    } finally {
+      setWaMessagesLoading(false)
+    }
+  }
 
   useEffect(() => {
     try {
@@ -86,6 +119,7 @@ export default function Settings() {
           values.smsEnabled = whatsapp.enabled
           values.whatsappAccessToken = (whatsapp as any).whatsappAccessToken || ''
           values.whatsappPhoneNumberId = (whatsapp as any).whatsappPhoneNumberId || ''
+          values.templates = whatsapp.templates || {}
         }
         if (otp) {
           values.otpEnabled = otp.enabled
@@ -98,6 +132,8 @@ export default function Settings() {
       } catch {}
     })()
 
+    void loadWaMessages()
+
     ;(async () => {
       setPrivateEventTermsLoading(true)
       try {
@@ -106,6 +142,7 @@ export default function Settings() {
           ? privateEventTerms.terms
           : ['']
         privateEventTermsForm.setFieldsValue({
+          ...privateEventTerms,
           terms: terms.map((term) => ({ value: term })),
         })
       } catch {
@@ -161,6 +198,10 @@ export default function Settings() {
 
           if (values.whatsappPhoneNumberId) {
             whatsappPayload.whatsappPhoneNumberId = values.whatsappPhoneNumberId
+          }
+
+          if (values.templates) {
+            whatsappPayload.templates = values.templates
           }
 
           if (
@@ -226,6 +267,37 @@ export default function Settings() {
 
         <div style={sectionBox}>
           <Title level={5} style={{ marginTop: 0, marginBottom: 4 }}>
+            {t('settings.wa_templates_section')}
+          </Title>
+          <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
+            {t('settings.wa_templates_hint')}
+          </Text>
+          {(Object.keys(DEFAULT_WA_TEMPLATES) as WhatsAppTemplateKey[]).map((key) => (
+            <Row gutter={[16, 0]} key={key}>
+              <Col xs={24} md={16}>
+                <Form.Item
+                  name={['templates', key, 'name']}
+                  label={`${t(`settings.wa_tpl_${key}`)} — ${t('settings.wa_tpl_name')}`}
+                  rules={[{ pattern: /^[a-z0-9_]*$/, message: 'a-z 0-9 _' }]}
+                >
+                  <Input placeholder={DEFAULT_WA_TEMPLATES[key].name} dir="ltr" />
+                </Form.Item>
+              </Col>
+              <Col xs={24} md={8}>
+                <Form.Item
+                  name={['templates', key, 'lang']}
+                  label={t('settings.wa_tpl_lang')}
+                  rules={[{ pattern: /^([a-z]{2,3}(_[A-Z]{2})?)?$/, message: 'ar, en_US' }]}
+                >
+                  <Input placeholder={DEFAULT_WA_TEMPLATES[key].lang} dir="ltr" />
+                </Form.Item>
+              </Col>
+            </Row>
+          ))}
+        </div>
+
+        <div style={sectionBox}>
+          <Title level={5} style={{ marginTop: 0, marginBottom: 4 }}>
             {t('settings.otp_section') || 'OTP verification'}
           </Title>
           <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
@@ -270,6 +342,9 @@ export default function Settings() {
               <Form.Item name="testPhone" label={t('settings.test_phone') || 'Test Phone Number'} style={{ marginBottom: 0 }}>
                 <Input placeholder={t('settings.test_phone_ph') || '+966500000000'} />
               </Form.Item>
+              <Form.Item name="testImageUrl" label={t('settings.test_image_url')} style={{ marginTop: 16, marginBottom: 0 }}>
+                <Input placeholder="https://..." dir="ltr" />
+              </Form.Item>
             </Col>
             <Col xs={24} md={10}>
               <Space wrap>
@@ -305,9 +380,90 @@ export default function Settings() {
                 >
                   Test Gift Template
                 </Button>
+                <Button
+                  onClick={async () => {
+                    const v = form.getFieldsValue()
+                    const tpl = v.templates?.campaign || {}
+                    try {
+                      // Sample values for kinetic_app_campaign: 3 body params, copy-code button 0, url button 1.
+                      await testWhatsAppTemplate({
+                        to: v.testPhone,
+                        name: tpl.name || DEFAULT_WA_TEMPLATES.campaign.name,
+                        lang: tpl.lang || DEFAULT_WA_TEMPLATES.campaign.lang,
+                        bodyParams: ['20%', 'الاشتراكات', '31 يناير 2027'],
+                        headerImageUrl: v.testImageUrl || undefined,
+                        buttons: [
+                          { type: 'copy_code', index: 0, value: 'KANTIK20' },
+                          { type: 'url', index: 1, value: 'KANTIK20' },
+                        ],
+                      })
+                      message.success(t('settings.test_template_queued'))
+                      setTimeout(() => void loadWaMessages(), 3000)
+                    } catch (e: any) {
+                      message.error(e?.message || t('settings.test_template_failed'))
+                    }
+                  }}
+                >
+                  {t('settings.test_campaign_template')}
+                </Button>
               </Space>
             </Col>
           </Row>
+        </div>
+
+        <div style={{ ...sectionBox, marginTop: 20, marginBottom: 0 }}>
+          <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 12 }} wrap>
+            <div>
+              <Title level={5} style={{ marginTop: 0, marginBottom: 4 }}>
+                {t('settings.wa_messages_section')}
+              </Title>
+              <Text type="secondary">{t('settings.wa_messages_hint')}</Text>
+            </div>
+            <Button onClick={() => void loadWaMessages()} loading={waMessagesLoading}>
+              {t('settings.wa_refresh')}
+            </Button>
+          </Space>
+          <Table<WhatsAppMessageRow>
+            rowKey="id"
+            size="small"
+            loading={waMessagesLoading}
+            dataSource={waMessages}
+            pagination={false}
+            scroll={{ x: true }}
+            columns={[
+              {
+                title: t('settings.wa_msg_time'),
+                dataIndex: 'createdAt',
+                render: (v: string) => new Date(v).toLocaleString(),
+              },
+              {
+                title: t('settings.wa_msg_source'),
+                dataIndex: 'source',
+                render: (v: WhatsAppMessageRow['source']) => t(`settings.wa_source_${v}`),
+              },
+              { title: t('settings.wa_msg_template'), dataIndex: 'templateName' },
+              {
+                title: t('settings.wa_msg_status'),
+                dataIndex: 'status',
+                render: (v: WhatsAppMessageRow['status']) => (
+                  <Tag color={WA_STATUS_COLOR[v]}>{t(`settings.wa_status_${v}`)}</Tag>
+                ),
+              },
+              {
+                title: t('settings.wa_msg_error'),
+                dataIndex: 'error',
+                ellipsis: true,
+                render: (v?: string | null) =>
+                  v ? (
+                    <Tooltip title={v}>
+                      <span>{v}</span>
+                    </Tooltip>
+                  ) : (
+                    '—'
+                  ),
+              },
+            ]}
+          />
         </div>
 
         <FormActions>
@@ -367,13 +523,13 @@ export default function Settings() {
         form={privateEventTermsForm}
         layout="vertical"
         requiredMark="optional"
-        onFinish={async (values: { terms?: Array<{ value?: string }> }) => {
+        onFinish={async ({ terms: termItems, ...pricing }: { terms?: Array<{ value?: string }> } & Partial<PrivateEventTermsConfig>) => {
           setPrivateEventTermsLoading(true)
           try {
-            const terms = (values.terms || [])
+            const terms = (termItems || [])
               .map((item) => item?.value?.trim() || '')
               .filter(Boolean)
-            await updatePrivateEventTermsConfig({ terms })
+            await updatePrivateEventTermsConfig({ ...pricing, terms })
             privateEventTermsForm.setFieldsValue({
               terms: terms.map((term) => ({ value: term })),
             })
@@ -385,6 +541,37 @@ export default function Settings() {
           }
         }}
       >
+        <div style={sectionBox}>
+          <Title level={5} style={{ marginTop: 0, marginBottom: 4 }}>
+            {t('settings.private_event_pricing')}
+          </Title>
+          <Text type="secondary" style={{ display: 'block', marginBottom: 20 }}>
+            {t('settings.private_event_pricing_hint')}
+          </Text>
+          <Row gutter={[16, 0]}>
+            {(
+              [
+                ['maxPersons', 'settings.private_event_max_persons', 1, 0],
+                ['includedPersons', 'settings.private_event_included_persons', 0, 0],
+                ['extraPersonPrice', 'settings.private_event_extra_person_price', 0, 2],
+                ['baseHallRentalPrice', 'settings.private_event_hall_price', 0, 2],
+                ['depositPercentage', 'settings.private_event_deposit_percentage', 0, 2],
+              ] as const
+            ).map(([name, label, min, precision]) => (
+              <Col xs={24} sm={12} md={8} key={name}>
+                <Form.Item name={name} label={t(label)} rules={[{ required: true }]}>
+                  <InputNumber
+                    min={min}
+                    max={name === 'depositPercentage' ? 100 : undefined}
+                    precision={precision}
+                    style={{ width: '100%' }}
+                  />
+                </Form.Item>
+              </Col>
+            ))}
+          </Row>
+        </div>
+
         <div style={{ ...sectionBox, marginBottom: 0 }}>
           <Title level={5} style={{ marginTop: 0, marginBottom: 4 }}>
             شروط وأحكام المناسبات الخاصة
