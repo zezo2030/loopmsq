@@ -19,6 +19,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import type { WhatsAppMessageSource } from '../../database/entities/whatsapp-message.entity';
 import { UpdateOtpConfigDto } from './dto/update-otp-config.dto';
 import { UpdatePrivateEventTermsDto } from './dto/update-private-event-terms.dto';
+import { UpdateExpiryRemindersDto } from './dto/update-expiry-reminders.dto';
 import { UpdateAppVersionConfigDto } from './dto/update-app-version-config.dto';
 
 @ApiTags('admin-config')
@@ -128,6 +129,18 @@ export class AdminConfigController {
   @ApiOperation({ summary: 'Update private event terms configuration' })
   async updatePrivateEventTerms(@Body() dto: UpdatePrivateEventTermsDto) {
     return this.service.updatePrivateEventTermsConfig(dto);
+  }
+
+  @Get('expiry-reminders')
+  @ApiOperation({ summary: 'Get expiry reminder timing' })
+  async getExpiryReminders() {
+    return this.service.getExpiryRemindersConfig();
+  }
+
+  @Put('expiry-reminders')
+  @ApiOperation({ summary: 'Update expiry reminder timing' })
+  async updateExpiryReminders(@Body() dto: UpdateExpiryRemindersDto) {
+    return this.service.updateExpiryRemindersConfig(dto);
   }
 
   @Get('app-version')

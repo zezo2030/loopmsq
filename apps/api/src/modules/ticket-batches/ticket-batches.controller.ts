@@ -113,7 +113,7 @@ export class PublicTicketController {
       ${t?.name ? `<p>${esc(t.name)}</p>` : ''}
       ${t ? `<p>الفرع: ${esc(t.branchName)}</p>` : ''}
       ${until ? `<p>صالحة حتى: ${esc(until)}</p>` : ''}
-      ${state ? `<p class="state">${state}</p>` : `<img src="/t/${esc(token)}/qr.png" alt="QR" /><p>اعرض الرمز عند الدخول.</p>`}
+      ${state ? `<p class="state">${state}</p>` : `<img src="/t/${esc(token)}/qr.png" alt="QR" /><p>${t?.registered ? 'اعرض الرمز عند الدخول.' : '<b>الرمز غير مفعّل بعد.</b> سجّل في التطبيق بنفس رقم الجوال ليعمل، ثم اعرضه عند الدخول.'}</p>`}
       <a href="/app">حمّل التطبيق</a>
     </main>
   </body>

@@ -123,6 +123,9 @@ export class SchoolTripRequest {
     ticketPricePerStudent: number;
     depositPercentage: number;
     timeSlots: string[];
+    exclusiveStudents?: number;
+    /** The school agreed it may share the hall (below exclusiveStudents). */
+    sharedHallAccepted?: boolean;
   } | null;
 
   @Column({ type: 'varchar', length: 255, nullable: true })

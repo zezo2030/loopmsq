@@ -176,6 +176,31 @@ export class TripsService {
       : TripsService.MINIMUM_STUDENTS;
   }
 
+  private getExclusiveStudents(branch?: Partial<Branch> | null): number {
+    return Number(branch?.schoolTripExclusiveStudents) || 100;
+  }
+
+  /**
+   * Below the private-booking headcount the school must agree it may share
+   * the hall. Apps older than this rule send nothing and are let through.
+   */
+  private sharedHallConsent(
+    branch: Partial<Branch>,
+    studentsCount: number,
+    accepted: unknown,
+  ): { exclusiveStudents: number; sharedHallAccepted?: boolean } {
+    const exclusiveStudents = this.getExclusiveStudents(branch);
+    if (studentsCount >= exclusiveStudents || accepted == null) {
+      return { exclusiveStudents };
+    }
+    if (accepted !== true) {
+      throw new BadRequestException(
+        `الحجز لأقل من ${exclusiveStudents} طالب لا يُعد حجزاً خاصاً، ويلزم الموافقة على احتمال مشاركة الصالة`,
+      );
+    }
+    return { exclusiveStudents, sharedHallAccepted: true };
+  }
+
   private getDepositPercentage(branch?: Partial<Branch> | null): number {
     const configured = Number(branch?.schoolTripDepositPercentage);
     return Number.isInteger(configured) && configured >= 0 && configured <= 100
@@ -248,6 +273,7 @@ export class TripsService {
       : [];
     return {
       minimumStudents: this.getMinimumStudents(branch),
+      exclusiveStudents: this.getExclusiveStudents(branch),
       depositPercentage: this.getDepositPercentage(branch),
       defaultTicketPricePerStudent: this.getTicketPriceForDate(
         referenceDate,
@@ -514,6 +540,12 @@ export class TripsService {
       );
     }
 
+    const sharedHall = this.sharedHallConsent(
+      branch,
+      studentsCount,
+      dto.sharedHallAccepted,
+    );
+
     this.ensureTimeSlotAllowed(dto.preferredTime);
 
     const preferredDate = this.startOfDay(dto.preferredDate);
@@ -582,6 +614,7 @@ export class TripsService {
       pricingMonth: pricing.pricingMonth,
       pricingSnapshot: {
         ...pricing.pricingSnapshot,
+        ...sharedHall,
         couponCode: dto.couponCode?.trim() || null,
         couponDiscount,
       } as any,
@@ -1296,6 +1329,12 @@ export class TripsService {
       );
     }
 
+    const sharedHall = this.sharedHallConsent(
+      branch,
+      studentsCount,
+      raw.sharedHallAccepted,
+    );
+
     const preferredTime =
       raw.preferredTime != null ? String(raw.preferredTime).trim() : '';
     this.ensureTimeSlotAllowed(preferredTime || null);
@@ -1378,6 +1417,7 @@ export class TripsService {
           paymentOption,
           addOns: resolvedAddOns,
           couponCode: couponDiscount > 0 ? couponCode : null,
+          sharedHall,
         },
         // Fixed at quote time: the charge is made against this discount, so
         // confirmation must not fail if the coupon runs out meanwhile.
@@ -1535,6 +1575,7 @@ export class TripsService {
       pricingMonth: pricing.pricingMonth,
       pricingSnapshot: {
         ...pricing.pricingSnapshot,
+        ...tp.sharedHall,
         couponCode,
         couponDiscount,
       } as any,

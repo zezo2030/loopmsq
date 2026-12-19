@@ -21,6 +21,7 @@ import { CreateOfferProductDto } from './dto/create-offer-product.dto';
 import { UpdateOfferProductDto } from './dto/update-offer-product.dto';
 import { AdminNotificationsService } from '../admin-notifications/admin-notifications.service';
 import { resolveBranchTargets } from '../../common/utils/branch-targets.util';
+import { withQrBranches } from '../../common/utils/qr-scope.util';
 
 @Injectable()
 export class OfferProductsService {
@@ -73,8 +74,9 @@ export class OfferProductsService {
       order: { createdAt: 'DESC' },
     });
 
-    const hydratedOffers = await Promise.all(
-      offers.map((offer) => this.hydrateOfferAddOns(offer)),
+    const hydratedOffers = await withQrBranches(
+      this.repo.manager,
+      await Promise.all(offers.map((offer) => this.hydrateOfferAddOns(offer))),
     );
 
     const ticketOffers = hydratedOffers.filter(

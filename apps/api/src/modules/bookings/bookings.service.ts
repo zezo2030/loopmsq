@@ -43,6 +43,10 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { AdminNotificationsService } from '../admin-notifications/admin-notifications.service';
 import { RealtimeGateway } from '../../realtime/realtime.gateway';
 import { getBookingSlotMinutes } from '../../config/booking.config';
+import {
+  BATCH_TICKET_INACTIVE,
+  isBatchTicketInactive,
+} from '../../common/utils/batch-ticket.util';
 
 @Injectable()
 export class BookingsService {
@@ -897,6 +901,22 @@ export class BookingsService {
       };
     }
 
+    if (
+      ticket.booking?.metadata?.ticketBatchId &&
+      (await isBatchTicketInactive(
+        this.dataSource.manager,
+        'ticketId',
+        ticket.id,
+      ))
+    ) {
+      return {
+        success: false,
+        ticket,
+        booking: ticket.booking,
+        ...BATCH_TICKET_INACTIVE,
+      };
+    }
+
     // Check ticket status
     if (ticket.status === TicketStatus.USED) {
       return {
@@ -1196,6 +1216,17 @@ export class BookingsService {
         },
         HttpStatus.FORBIDDEN,
       );
+    }
+
+    if (
+      ticket.booking?.metadata?.ticketBatchId &&
+      (await isBatchTicketInactive(
+        this.dataSource.manager,
+        'ticketId',
+        ticket.id,
+      ))
+    ) {
+      throw new HttpException(BATCH_TICKET_INACTIVE, HttpStatus.FORBIDDEN);
     }
 
     const booking = ticket.booking;

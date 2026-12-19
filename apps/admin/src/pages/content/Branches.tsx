@@ -31,6 +31,7 @@ type Branch = {
   hasEventBookings?: boolean
   hasSchoolTrips?: boolean
   schoolTripMinimumStudents?: number | null
+  schoolTripExclusiveStudents?: number | null
   schoolTripDepositPercentage?: number | null
   schoolTripMonthlyPrices?: Record<string, number> | null
 }
@@ -54,6 +55,7 @@ const buildBranchFormValues = (branch: Branch) => ({
   hasEventBookings: branch.hasEventBookings !== false,
   hasSchoolTrips: branch.hasSchoolTrips !== false,
   schoolTripMinimumStudents: branch.schoolTripMinimumStudents ?? 35,
+  schoolTripExclusiveStudents: branch.schoolTripExclusiveStudents ?? 100,
   schoolTripDepositPercentage: branch.schoolTripDepositPercentage ?? 20,
   schoolTripMonthlyPrices: branch.schoolTripMonthlyPrices || {},
 })
@@ -357,6 +359,7 @@ export default function Branches() {
               hasEventBookings: values.hasEventBookings !== false,
               hasSchoolTrips: values.hasSchoolTrips !== false,
               schoolTripMinimumStudents: Number(values.schoolTripMinimumStudents || 35),
+              schoolTripExclusiveStudents: Number(values.schoolTripExclusiveStudents || 100),
               schoolTripDepositPercentage: Number(values.schoolTripDepositPercentage || 20),
               schoolTripMonthlyPrices: normalizeMonthlyPrices(values.schoolTripMonthlyPrices),
             }
@@ -464,6 +467,16 @@ export default function Branches() {
                 name="schoolTripMinimumStudents"
                 label={t('branches.school_trip_minimum_students') || 'الحد الأدنى لطلاب الرحلات المدرسية'}
                 initialValue={35}
+              >
+                <InputNumber min={1} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item
+                name="schoolTripExclusiveStudents"
+                label={t('branches.school_trip_exclusive_students')}
+                tooltip={t('branches.school_trip_exclusive_hint')}
+                initialValue={100}
               >
                 <InputNumber min={1} style={{ width: '100%' }} />
               </Form.Item>

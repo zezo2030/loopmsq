@@ -70,7 +70,8 @@ export interface EnqueueNotification {
     | 'GIFT_INVITE'
     | 'GIFT_CLAIMED'
     | 'GIFT_EXPIRED'
-    | 'CAMPAIGN_DISCOUNT';
+    | 'CAMPAIGN_DISCOUNT'
+    | 'EXPIRY_REMINDER';
   to: { phone?: string; email?: string; userId?: string };
   template?: string;
   data: Record<string, unknown>;
@@ -722,6 +723,8 @@ export class NotificationsService {
         return lang === 'ar' ? 'عرض ترويجي' : 'Promotion';
       case 'CAMPAIGN_DISCOUNT':
         return lang === 'ar' ? 'لديك خصم' : 'You have a discount';
+      case 'EXPIRY_REMINDER':
+        return lang === 'ar' ? 'قرب انتهاء الصلاحية' : 'Expiring soon';
       default:
         return lang === 'ar' ? 'تنبيه' : 'Notification';
     }
@@ -794,6 +797,17 @@ export class NotificationsService {
         return lang === 'ar'
           ? `خصم ${d.discount} مفعّل على حسابك ويُطبَّق تلقائيًا عند الدفع. الكود: ${d.code}`
           : `A ${d.discount} discount is active on your account and applies at checkout. Code: ${d.code}`;
+      case 'EXPIRY_REMINDER': {
+        const name = d.title ? (lang === 'ar' ? ` «${d.title}»` : ` "${d.title}"`) : '';
+        if (d.kind === 'subscription') {
+          return lang === 'ar'
+            ? `اشتراكك${name} ينتهي في ${d.endsOn}. استفد منه قبل انتهائه.`
+            : `Your subscription${name} ends on ${d.endsOn}. Use it before it expires.`;
+        }
+        return lang === 'ar'
+          ? `تذكرتك${name} صالحة حتى ${d.endsOn}. استخدمها قبل انتهائها.`
+          : `Your ticket${name} is valid until ${d.endsOn}. Use it before it expires.`;
+      }
       case 'PROMO':
         return String(
           d.message || (lang === 'ar' ? 'عرض ترويجي' : 'Promotion'),

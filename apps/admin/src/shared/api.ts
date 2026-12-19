@@ -169,6 +169,20 @@ export async function updatePrivateEventTermsConfig(body: Partial<PrivateEventTe
   return apiPut('/admin/config/private-event-terms', body)
 }
 
+export type ExpiryRemindersConfig = {
+  enabled: boolean
+  subscriptionDays: number
+  ticketDays: number
+}
+
+export async function getExpiryRemindersConfig(): Promise<ExpiryRemindersConfig> {
+  return apiGet('/admin/config/expiry-reminders')
+}
+
+export async function updateExpiryRemindersConfig(body: ExpiryRemindersConfig): Promise<ExpiryRemindersConfig> {
+  return apiPut('/admin/config/expiry-reminders', body)
+}
+
 export async function getAppVersionConfig(): Promise<AppVersionConfig> {
   return apiGet('/admin/config/app-version')
 }

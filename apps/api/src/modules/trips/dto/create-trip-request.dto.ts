@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsArray,
+  IsBoolean,
   IsDateString,
   IsEmail,
   IsEnum,
@@ -107,6 +108,13 @@ export class CreateTripRequestDto {
   @IsString()
   @Length(4, 20)
   paymentOption: string;
+
+  @ApiPropertyOptional({
+    description: 'The school agreed it may share the hall (smaller trips)',
+  })
+  @IsOptional()
+  @IsBoolean()
+  sharedHallAccepted?: boolean;
 
   @ApiPropertyOptional({ description: 'Optional discount coupon code' })
   @IsOptional()

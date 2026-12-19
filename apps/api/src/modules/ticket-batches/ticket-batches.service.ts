@@ -338,11 +338,13 @@ export class TicketBatchesService {
       offerTitle: string | null;
       // Offer tickets are scanned by their own QR; the token is only the link.
       qrData: string | null;
+      registered: boolean;
     }[] = await this.dataSource.query(
       `SELECT r.name, br.name_ar AS "branchName", b."expiresAt",
               COALESCE(t.status::text, CASE WHEN ot."scannedAt" IS NOT NULL
                 THEN 'used' ELSE ot.status::text END) AS "ticketStatus",
-              op.title AS "offerTitle", ot.metadata->>'qrData' AS "qrData"
+              op.title AS "offerTitle", ot.metadata->>'qrData' AS "qrData",
+              (r."userId" IS NOT NULL) AS registered
          FROM ticket_batch_recipients r
          JOIN ticket_batches b ON b.id = r."batchId"
          JOIN branches br ON br.id = b."branchId"
@@ -351,7 +353,7 @@ export class TicketBatchesService {
          LEFT JOIN offer_products op ON op.id = b."offerProductId"
         WHERE r."qrTokenHash" = $1
        UNION ALL
-       SELECT g."recipientName", br.name_ar, g."expiresAt", t.status::text, NULL, NULL
+       SELECT g."recipientName", br.name_ar, g."expiresAt", t.status::text, NULL, NULL, true
          FROM reward_grants g
          JOIN tickets t ON t.id = g."ticketId"
          JOIN bookings bk ON bk.id = g."bookingId"

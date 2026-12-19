@@ -34,6 +34,10 @@ import { CloudinaryService } from '../../utils/cloudinary.service';
 import { CouponsService } from '../coupons/coupons.service';
 import type { CouponProductType } from '../../database/entities/coupon.entity';
 import { EncryptionService } from '../../utils/encryption.util';
+import {
+  qrAllowsBranch,
+  qrBranchLabel,
+} from '../../common/utils/qr-scope.util';
 
 type PurchaseListFilters = {
   status?: SubscriptionPurchaseStatus;
@@ -399,6 +403,7 @@ export class SubscriptionPurchasesService {
       durationType: plan.durationType,
       durationMonths: plan.durationMonths,
       mealItems: plan.mealItems || [],
+      qrBranchIds: plan.qrBranchIds ?? null,
       termsAndConditions: plan.termsAndConditions || null,
     };
 
@@ -900,14 +905,21 @@ export class SubscriptionPurchasesService {
   private async assertStaffSubscriptionBranch(
     staffId: string,
     purchase: SubscriptionPurchase,
-  ): Promise<void> {
+  ): Promise<string> {
     const staff = await this.userRepo.findOne({ where: { id: staffId } });
 
-    // Every subscription is tied to the branch it was bought at, regardless of
-    // usage mode: staff may only serve their own branch's subscribers.
-    if (!staff?.branchId || staff.branchId !== purchase.branchId) {
-      const b = purchase.branch;
-      const ticketBranchName = b?.name_ar || b?.name_en || '';
+    // A subscription works at the branch it was bought at, plus the plan's QR
+    // scope as it stood at purchase, regardless of usage mode.
+    const scope = purchase.planSnapshot?.qrBranchIds;
+    if (
+      !staff?.branchId ||
+      !qrAllowsBranch(scope, purchase.branchId, staff.branchId)
+    ) {
+      const ticketBranchName = await qrBranchLabel(
+        this.dataSource.manager,
+        scope,
+        purchase.branch,
+      );
       this.logger.warn(
         `Subscription BRANCH_MISMATCH: staffId=${staffId}, staffBranch=${staff?.branchId || 'none'}, purchaseId=${purchase.id}, purchaseBranch=${purchase.branchId}, resolvedUsageMode=${this.resolvePurchaseUsageMode(purchase)}, snapshotUsageMode=${purchase.planSnapshot?.usageMode ?? 'none'}`,
       );
@@ -919,6 +931,7 @@ export class SubscriptionPurchasesService {
         HttpStatus.FORBIDDEN,
       );
     }
+    return staff.branchId;
   }
 
   /**
@@ -1029,7 +1042,10 @@ export class SubscriptionPurchasesService {
       throw new NotFoundException('Subscription not found');
     }
 
-    await this.assertStaffSubscriptionBranch(staffId, purchase);
+    const staffBranchId = await this.assertStaffSubscriptionBranch(
+      staffId,
+      purchase,
+    );
 
     if (
       purchase.paymentStatus !== SubscriptionPurchasePaymentStatus.COMPLETED
@@ -1116,7 +1132,7 @@ export class SubscriptionPurchasesService {
       const usageLog = queryRunner.manager.create(SubscriptionUsageLog, {
         subscriptionPurchaseId: purchase.id,
         staffId,
-        branchId: purchase.branchId,
+        branchId: staffBranchId,
         deductedHours: hours,
         remainingHoursBefore,
         remainingHoursAfter,

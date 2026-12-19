@@ -57,6 +57,7 @@ type TripRequest = {
   contactEmail?: string
   specialRequirements?: string
   quotedPrice?: number
+  pricingSnapshot?: { exclusiveStudents?: number; sharedHallAccepted?: boolean } | null
   rejectionReason?: string
   adminNotes?: string
   studentsList?: Array<{
@@ -464,6 +465,15 @@ export default function TripDetail() {
                       {trip.studentsCount} طالب
                     </Space>
                   </Descriptions.Item>
+                  {trip.pricingSnapshot?.exclusiveStudents && (
+                    <Descriptions.Item label="نوع الحجز">
+                      {trip.studentsCount >= trip.pricingSnapshot.exclusiveStudents
+                        ? 'حجز خاص'
+                        : trip.pricingSnapshot.sharedHallAccepted
+                          ? 'غير خاص — وافق العميل على احتمال مشاركة الصالة'
+                          : 'غير خاص — من نسخة تطبيق قديمة بدون موافقة'}
+                    </Descriptions.Item>
+                  )}
                   {trip.accompanyingAdults && (
                     <Descriptions.Item label="المرافقون">
                       {trip.accompanyingAdults} شخص

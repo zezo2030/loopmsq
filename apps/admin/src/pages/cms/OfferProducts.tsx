@@ -10,6 +10,7 @@ import { useAuth } from '../../shared/auth'
 import { useTranslation } from 'react-i18next'
 import { formatDateTimeAr } from '../../utils/formatDateTimeDisplay'
 import BranchTargetsField from '../../components/BranchTargetsField'
+import QrScopeField, { qrScopeFromForm, qrScopeToForm } from '../../components/QrScopeField'
 
 type OfferProduct = {
   id: string
@@ -25,6 +26,7 @@ type OfferProduct = {
   isActive: boolean
   startsAt?: string | null
   endsAt?: string | null
+  qrBranchIds?: string[] | null
   canRepeatInSameOrder: boolean
   isGiftable: boolean
   includedAddOns?: { addonId: string; name: string; price?: number; quantity: number }[] | null
@@ -47,6 +49,7 @@ type CreateOfferProductDto = {
   isGiftable?: boolean
   includedAddOns?: { addonId: string; quantity: number }[]
   hoursConfig?: { durationHours: number; bonusHours?: number; isOpenTime?: boolean }
+  qrBranchIds?: string[] | null
   startsAt?: string | null
   endsAt?: string | null
 }
@@ -229,6 +232,7 @@ export default function OfferProducts() {
               setEditing(r)
               form.setFieldsValue({
                 ...r,
+                ...qrScopeToForm(r.qrBranchIds),
                 durationHours: r.hoursConfig?.durationHours ?? 1,
                 bonusHours: r.hoursConfig?.bonusHours ?? 0,
                 isOpenTime: r.hoursConfig?.isOpenTime ?? false,
@@ -329,6 +333,7 @@ export default function OfferProducts() {
               currency: values.currency || 'SAR',
               canRepeatInSameOrder: values.canRepeatInSameOrder ?? true,
               isGiftable: values.isGiftable ?? false,
+              qrBranchIds: qrScopeFromForm(values),
               includedAddOns: values.includedAddOns || undefined,
               startsAt: start ? start.toISOString() : undefined,
               endsAt: end ? end.toISOString() : undefined,
@@ -415,6 +420,7 @@ export default function OfferProducts() {
           <Form.Item name="isGiftable" label={t('offerProducts.giftable')} valuePropName="checked">
             <Switch />
           </Form.Item>
+          <QrScopeField branches={branches} />
           <Form.Item name="durationHours" label={t('offerProducts.duration_hours')}>
             <InputNumber style={{ width: '100%' }} min={0.5} step={0.5} precision={1} disabled={isOpenTime === true} />
           </Form.Item>

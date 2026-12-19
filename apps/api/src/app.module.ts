@@ -36,6 +36,7 @@ import { PackagesModule } from './modules/packages/packages.module';
 import { ReferralsModule } from './modules/referrals/referrals.module';
 import { SearchModule } from './modules/search/search.module';
 import { AdminConfigModule } from './modules/admin-config/admin-config.module';
+import { ExpiryRemindersModule } from './modules/expiry-reminders/expiry-reminders.module';
 import { RealtimeModule } from './realtime/realtime.module';
 import { OfferProductsModule } from './modules/offer-products/offer-products.module';
 import { OfferBookingsModule } from './modules/offer-bookings/offer-bookings.module';
@@ -167,6 +168,7 @@ function resolveUploadsRootFromEnvOrDefault(config?: ConfigService): string {
     ReferralsModule,
     SearchModule,
     AdminConfigModule,
+    ExpiryRemindersModule,
     InvoicingModule,
     TicketBatchesModule,
     RewardsModule,

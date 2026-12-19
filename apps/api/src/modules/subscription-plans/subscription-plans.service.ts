@@ -14,6 +14,7 @@ import { CreateSubscriptionPlanDto } from './dto/create-subscription-plan.dto';
 import { UpdateSubscriptionPlanDto } from './dto/update-subscription-plan.dto';
 import { AdminNotificationsService } from '../admin-notifications/admin-notifications.service';
 import { resolveBranchTargets } from '../../common/utils/branch-targets.util';
+import { withQrBranches } from '../../common/utils/qr-scope.util';
 
 @Injectable()
 export class SubscriptionPlansService {
@@ -58,7 +59,7 @@ export class SubscriptionPlansService {
       order: { createdAt: 'DESC' },
     });
 
-    return { plans };
+    return { plans: await withQrBranches(this.repo.manager, plans) };
   }
 
   async findById(id: string): Promise<SubscriptionPlan> {

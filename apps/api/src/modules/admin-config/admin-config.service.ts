@@ -38,6 +38,12 @@ type PrivateEventTermsConfig = PrivateEventPricingConfig & {
   terms: string[];
 };
 
+type ExpiryRemindersConfig = {
+  enabled: boolean;
+  subscriptionDays: number;
+  ticketDays: number;
+};
+
 type AppVersionConfig = {
   enabled: boolean;
   // Master switch for the server-side middleware gate (independent of `enabled`,
@@ -74,6 +80,7 @@ export class AdminConfigService {
   private readonly otpKey = 'config:otp';
   private readonly privateEventTermsKey = 'config:private-event-terms';
   private readonly appVersionKey = 'config:app-version';
+  private readonly expiryRemindersKey = 'config:expiry-reminders';
 
   static readonly DEFAULT_APP_VERSION_CONFIG: AppVersionConfig = {
     enabled: false,
@@ -300,6 +307,26 @@ export class AdminConfigService {
     }
 
     await this.redis.set(this.privateEventTermsKey, next);
+    return next;
+  }
+
+  /** Off until an admin turns it on: it messages every customer near expiry. */
+  async getExpiryRemindersConfig(): Promise<ExpiryRemindersConfig> {
+    const cfg = (await this.redis.get(
+      this.expiryRemindersKey,
+    )) as Partial<ExpiryRemindersConfig> | null;
+    return { enabled: false, subscriptionDays: 3, ticketDays: 3, ...cfg };
+  }
+
+  async updateExpiryRemindersConfig(
+    dto: Partial<ExpiryRemindersConfig>,
+  ): Promise<ExpiryRemindersConfig> {
+    const next = await this.getExpiryRemindersConfig();
+    if (dto.enabled !== undefined) next.enabled = dto.enabled;
+    if (dto.subscriptionDays !== undefined)
+      next.subscriptionDays = dto.subscriptionDays;
+    if (dto.ticketDays !== undefined) next.ticketDays = dto.ticketDays;
+    await this.redis.set(this.expiryRemindersKey, next);
     return next;
   }
 

@@ -13,7 +13,9 @@ import {
   Min,
   ArrayNotEmpty,
   ValidateIf,
+  Matches,
 } from 'class-validator';
+import { QR_SCOPE_ENTRY } from '../../../common/utils/qr-scope.util';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 import { OfferCategory } from '../../../database/entities/offer-product.entity';
@@ -202,6 +204,19 @@ export class CreateOfferProductDto {
   @IsOptional()
   @IsDateString()
   endsAt?: string;
+
+  @ApiProperty({
+    description:
+      'Branches the QR is accepted at besides its own; ["*"] = every branch, null = its own only',
+    required: false,
+    type: [String],
+    nullable: true,
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayNotEmpty()
+  @Matches(QR_SCOPE_ENTRY, { each: true })
+  qrBranchIds?: string[] | null;
 
   @ApiProperty({
     description: 'Whether the offer is active and visible to customers',

@@ -235,6 +235,17 @@ export class CreateBranchDto {
   schoolTripMinimumStudents?: number;
 
   @ApiProperty({
+    description: 'Students from which a school trip is a private booking',
+    example: 100,
+    required: false,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10000)
+  schoolTripExclusiveStudents?: number;
+
+  @ApiProperty({
     description: 'Deposit percentage for school trip bookings at this branch',
     example: 20,
     required: false,

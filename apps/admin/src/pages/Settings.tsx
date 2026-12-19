@@ -7,6 +7,7 @@ import {
   MessageOutlined,
   FileTextOutlined,
   MobileOutlined,
+  BellOutlined,
 } from '@ant-design/icons'
 import { Card, Form, Switch, Input, InputNumber, Button, message, Tabs, Space, Row, Col, Typography, Table, Tag, Tooltip } from 'antd'
 import { useTranslation } from 'react-i18next'
@@ -28,6 +29,8 @@ import {
   type WhatsAppMessageRow,
   type WhatsAppTemplateKey,
 } from '../shared/api'
+
+import ExpiryRemindersTab from './ExpiryRemindersTab'
 
 const { Title, Text } = Typography
 
@@ -813,6 +816,11 @@ export default function Settings() {
                   key: 'private-events',
                   label: tabLabel(<FileTextOutlined />, 'المناسبات الخاصة'),
                   children: privateEventsTab,
+                },
+                {
+                  key: 'expiry-reminders',
+                  label: tabLabel(<BellOutlined />, t('reminders.tab')),
+                  children: <ExpiryRemindersTab />,
                 },
                 {
                   key: 'app-version',

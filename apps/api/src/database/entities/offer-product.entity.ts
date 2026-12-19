@@ -57,6 +57,10 @@ export class OfferProduct {
   @Column({ type: 'boolean', default: false })
   isGiftable: boolean;
 
+  /** Branches the QR is accepted at: null = this branch only, ["*"] = every branch. */
+  @Column({ type: 'jsonb', nullable: true })
+  qrBranchIds: string[] | null;
+
   @Column({ type: 'boolean', default: true })
   canRepeatInSameOrder: boolean;
 

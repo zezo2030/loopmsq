@@ -43,6 +43,14 @@ import {
 } from '../coupons/coupons.service';
 import type { CouponProductType } from '../../database/entities/coupon.entity';
 import { EncryptionService } from '../../utils/encryption.util';
+import {
+  qrAllowsBranch,
+  qrBranchLabel,
+} from '../../common/utils/qr-scope.util';
+import {
+  BATCH_TICKET_INACTIVE,
+  isBatchTicketInactive,
+} from '../../common/utils/batch-ticket.util';
 
 type OfferBookingListFilters = {
   status?: OfferBookingStatus;
@@ -717,16 +725,21 @@ export class OfferBookingsService {
   }
 
   /**
-   * Staff may only preview/scan offer tickets for their assigned branch.
+   * Staff may only preview/scan offer tickets accepted at their branch, as
+   * the offer's QR scope stood when it was bought.
    */
   private async assertStaffOfferTicketBranch(
     staffId: string,
     ticket: OfferTicket,
   ): Promise<void> {
     const staff = await this.userRepo.findOne({ where: { id: staffId } });
-    if (!staff?.branchId || staff.branchId !== ticket.branchId) {
-      const b = ticket.branch;
-      const ticketBranchName = b?.name_ar || b?.name_en || '';
+    const scope = ticket.offerBooking?.offerSnapshot?.qrBranchIds;
+    if (!qrAllowsBranch(scope, ticket.branchId, staff?.branchId)) {
+      const ticketBranchName = await qrBranchLabel(
+        this.dataSource.manager,
+        scope,
+        ticket.branch,
+      );
       throw new HttpException(
         {
           errorCode: 'BRANCH_MISMATCH',
@@ -741,6 +754,16 @@ export class OfferBookingsService {
   async findTicketByTokenForStaff(token: string, staffId: string) {
     const ticket = await this.findTicketByToken(token);
     await this.assertStaffOfferTicketBranch(staffId, ticket);
+    if (
+      ticket.offerBooking?.metadata?.ticketBatchId &&
+      (await isBatchTicketInactive(
+        this.dataSource.manager,
+        'offerTicketId',
+        ticket.id,
+      ))
+    ) {
+      throw new HttpException(BATCH_TICKET_INACTIVE, HttpStatus.FORBIDDEN);
+    }
     return ticket;
   }
 
@@ -1174,6 +1197,7 @@ export class OfferBookingsService {
       ticketConfig: offer.ticketConfig,
       hoursConfig: offer.hoursConfig,
       includedAddOns: offer.includedAddOns,
+      qrBranchIds: offer.qrBranchIds ?? null,
       quantity,
       ticketCount: quantity,
       paidTicketsCount: quantity,

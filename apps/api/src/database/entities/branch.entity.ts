@@ -74,6 +74,10 @@ export class Branch {
   @Column({ type: 'int', nullable: true })
   schoolTripMinimumStudents: number | null;
 
+  /** From this headcount up a trip has the hall to itself (null = 100). */
+  @Column({ type: 'int', nullable: true })
+  schoolTripExclusiveStudents: number | null;
+
   @Column({ type: 'int', nullable: true })
   schoolTripDepositPercentage: number | null;
 
