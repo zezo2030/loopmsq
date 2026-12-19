@@ -69,6 +69,7 @@ async function bootstrap() {
       { path: 'app', method: RequestMethod.GET },
       { path: 'c/:code', method: RequestMethod.GET },
       { path: 't/:token', method: RequestMethod.GET },
+      { path: 'i/:token', method: RequestMethod.GET },
       { path: 't/:token/qr.png', method: RequestMethod.GET },
       {
         path: '.well-known/apple-app-site-association',

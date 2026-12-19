@@ -54,6 +54,7 @@ const navItems: Array<{
       { key: 'cms-offers', href: '/admin/cms/offers', labelKey: 'cms.offers' },
       { key: 'cms-offer-products', href: '/admin/cms/offer-products', labelKey: 'cms.offerProducts' },
       { key: 'cms-subscription-plans', href: '/admin/cms/subscription-plans', labelKey: 'cms.subscriptionPlans' },
+      { key: 'cms-packages', href: '/admin/cms/packages', labelKey: 'cms.packages' },
       { key: 'cms-coupons', href: '/admin/cms/coupons', labelKey: 'cms.coupons' },
       { key: 'cms-welcome-offers', href: '/admin/cms/welcome-offers', labelKey: 'cms.welcomeOffers' },
       { key: 'cms-activities', href: '/admin/cms/activities', labelKey: 'cms.activities' },

@@ -26,6 +26,12 @@ import type { CouponProductType } from '../../database/entities/coupon.entity';
 import { resolveEventTicketWindow } from '../../utils/event-ticket-window.util';
 import * as crypto from 'crypto';
 import { calculatePrivateEventPrice } from './private-event-pricing';
+import { PackagesService } from '../packages/packages.service';
+import {
+  packagePricing,
+  snapshotPackage,
+} from '../packages/event-package.util';
+import { EventInvitationDto } from './dto/event-invitation.dto';
 
 type ResolvedEventAddon = {
   id: string;
@@ -65,6 +71,7 @@ export class EventsService {
     private readonly contentService: ContentService,
     private readonly adminConfigService: AdminConfigService,
     private readonly couponsService: CouponsService,
+    private readonly packages: PackagesService,
   ) {}
 
   /**
@@ -108,7 +115,15 @@ export class EventsService {
       bookedTimeSlots = availability.bookedSlots;
     }
 
+    const packages = (await this.packages.listBookable(branchId)).map((p) => ({
+      ...snapshotPackage(p),
+      eventType: p.eventType,
+      description: p.description,
+      maxPersons: packagePricing(p, config).maxPersons,
+    }));
+
     return {
+      packages,
       baseHallRentalPrice: config.baseHallRentalPrice,
       depositPercentage: config.depositPercentage,
       maxPersons: config.maxPersons,
@@ -256,6 +271,7 @@ export class EventsService {
     await this.ensureNoConflict(dto.branchId, startTime, endTime);
 
     const {
+      packageSnapshot,
       resolvedAddOns,
       hallRentalPrice,
       extraPersonsAmount,
@@ -281,6 +297,7 @@ export class EventsService {
       durationHours: EventsService.FIXED_DURATION_HOURS,
       selectedTimeSlot: dto.selectedTimeSlot,
       persons: dto.persons,
+      packageSnapshot,
       addOns: resolvedAddOns as any,
       notes: dto.notes,
       acceptedTerms: true,
@@ -472,7 +489,18 @@ export class EventsService {
       refundDueAmount: Number(req.refundDueAmount ?? 0),
       cancelledAt: req.cancelledAt ?? null,
       cancellationReason: req.cancellationReason ?? null,
-      addOns: addOns.map((a: any) => ({
+      packageName: req.packageSnapshot?.name ?? null,
+      // Included services first, so the branch sees what to prepare.
+      addOns: [
+        ...(req.packageSnapshot?.items ?? []).map((name) => ({
+          id: '',
+          name,
+          price: 0,
+          quantity: 1,
+          category: 'event_package',
+        })),
+        ...addOns,
+      ].map((a: any) => ({
         id: a?.id ?? '',
         name: a?.name ?? '',
         price: Number(a?.price ?? 0),
@@ -831,6 +859,55 @@ export class EventsService {
     };
   }
 
+  /** Customer's invitation card; the link stays the same when it is edited. */
+  async saveInvitation(userId: string, id: string, dto: EventInvitationDto) {
+    const req = await this.eventRepo.findOne({ where: { id } });
+    if (!req) throw new NotFoundException('Request not found');
+    if (req.requesterId !== userId) throw new ForbiddenException('Not allowed');
+    if (
+      ![
+        EventRequestStatus.DEPOSIT_PAID,
+        EventRequestStatus.PAID,
+        EventRequestStatus.CONFIRMED,
+      ].includes(req.status)
+    ) {
+      throw new BadRequestException('تتوفر بطاقة الدعوة بعد تأكيد الحجز');
+    }
+    const invitation = {
+      hostName: dto.hostName,
+      message: dto.message || null,
+    };
+    const invitationToken =
+      req.invitationToken ?? crypto.randomBytes(16).toString('hex');
+    await this.eventRepo.update(id, { invitation, invitationToken });
+    const base = process.env.APP_BASE_URL || 'https://kinetic-app-sa.org';
+    return { ...invitation, url: `${base}/i/${invitationToken}` };
+  }
+
+  /** Only what a guest needs: no prices, phone or booking ids. */
+  async findInvitation(token: string) {
+    if (!/^[0-9a-f]{32}$/.test(token)) return null;
+    const req = await this.eventRepo.findOne({
+      where: { invitationToken: token },
+    });
+    if (!req?.invitation) return null;
+    const branch = await this.contentService.findBranchById(req.branchId);
+    return {
+      ...req.invitation,
+      type: req.type,
+      startTime: req.startTime,
+      durationHours: req.durationHours,
+      cancelled: [
+        EventRequestStatus.CANCELLED,
+        EventRequestStatus.REJECTED,
+      ].includes(req.status),
+      branchName: branch.name_ar,
+      location: branch.location,
+      latitude: branch.latitude,
+      longitude: branch.longitude,
+    };
+  }
+
   async getEventTickets(eventRequestId: string, user: any): Promise<Ticket[]> {
     const eventRequest = await this.eventRepo.findOne({
       where: { id: eventRequestId },
@@ -870,6 +947,8 @@ export class EventsService {
    */
   async priceEventRequest(
     dto: {
+      type: string;
+      packageId?: string | null;
       branchId: string;
       persons: number;
       durationHours: number;
@@ -880,9 +959,16 @@ export class EventsService {
     userId?: string,
   ) {
     const config = await this.adminConfigService.getPrivateEventTermsConfig();
-    if (dto.persons > config.maxPersons) {
+    const pkg = dto.packageId
+      ? await this.packages.getBookable(dto.packageId, dto.branchId, dto.type)
+      : null;
+    const pricing = pkg ? packagePricing(pkg, config) : config;
+    if (!Number.isInteger(dto.persons) || dto.persons < 1) {
+      throw new BadRequestException('Invalid persons count');
+    }
+    if (dto.persons > pricing.maxPersons) {
       throw new BadRequestException(
-        `Private event booking allows up to ${config.maxPersons} persons only`,
+        `Private event booking allows up to ${pricing.maxPersons} persons only`,
       );
     }
     if (
@@ -902,7 +988,7 @@ export class EventsService {
         (sum, item) => sum + Number(item.price) * Number(item.quantity),
         0,
       ),
-      config,
+      pricing,
     );
     const { finalAmount: totalAmount } = await this.resolveCouponDiscount(
       dto.couponCode,
@@ -913,6 +999,7 @@ export class EventsService {
     );
     return {
       ...price,
+      packageSnapshot: pkg ? snapshotPackage(pkg) : null,
       resolvedAddOns,
       totalAmount,
       depositAmount: this.normalizeMoney(
@@ -1018,6 +1105,7 @@ export class EventsService {
       metadata: {
         eventRequestId: req.id,
         eventType: req.type,
+        packageName: req.packageSnapshot?.name ?? null,
         selectedTimeSlot: req.selectedTimeSlot,
         paymentOption: req.paymentOption,
         amountPaid: Number(req.amountPaid ?? 0),

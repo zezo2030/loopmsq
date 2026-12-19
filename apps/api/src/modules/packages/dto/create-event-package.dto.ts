@@ -1,20 +1,23 @@
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsDateString,
-  IsEnum,
   IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
   Min,
 } from 'class-validator';
 
 export class CreateEventPackageDto {
-  @IsString()
-  @IsNotEmpty()
-  branchId: string;
+  /** Null: every branch. */
+  @IsOptional()
+  @IsUUID()
+  branchId?: string | null;
 
   @IsString()
   @IsNotEmpty()
@@ -34,13 +37,25 @@ export class CreateEventPackageDto {
   @Min(0)
   basePrice: number;
 
+  @IsInt()
+  @Min(1)
+  includedPersons: number;
+
   @IsNumber()
   @Min(0)
   pricePerPerson: number;
 
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(120, { each: true })
+  items?: string[];
+
+  @IsOptional()
   @IsNumber()
   @Min(0)
-  pricePerHour: number;
+  pricePerHour?: number;
 
   @IsOptional()
   @IsInt()

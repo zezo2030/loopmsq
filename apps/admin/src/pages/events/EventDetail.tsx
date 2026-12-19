@@ -68,6 +68,13 @@ type EventRequest = {
   startTime: string
   durationHours: number
   persons: number
+  packageSnapshot?: {
+    name: string
+    basePrice: number
+    includedPersons: number
+    pricePerPerson: number
+    items: string[]
+  } | null
   addOns?: Array<{
     id: string
     name: string
@@ -634,6 +641,22 @@ export default function EventDetail() {
                   }}>
                     {event.notes}
                   </div>
+                </Card>
+              </Col>
+            )}
+
+            {event.packageSnapshot && (
+              <Col xs={24}>
+                <Card className="custom-card" title={`البكج: ${event.packageSnapshot.name}`}>
+                  <Descriptions column={{ xs: 1, sm: 2 }} size="small">
+                    <Descriptions.Item label="سعر البكج">
+                      {event.packageSnapshot.basePrice} ر.س لعدد {event.packageSnapshot.includedPersons}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="الطفل الإضافي">{event.packageSnapshot.pricePerPerson} ر.س</Descriptions.Item>
+                    <Descriptions.Item label="الخدمات المشمولة" span={2}>
+                      {event.packageSnapshot.items.join('، ') || '-'}
+                    </Descriptions.Item>
+                  </Descriptions>
                 </Card>
               </Col>
             )}

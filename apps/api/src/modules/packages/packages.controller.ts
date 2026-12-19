@@ -70,12 +70,8 @@ export class PackagesController {
   @Roles(UserRole.ADMIN, UserRole.STAFF)
   @ApiBearerAuth()
   preview(
-    @Body() body: { packageId: string; persons: number; durationHours: number },
+    @Body() body: { packageId: string; persons: number },
   ) {
-    return this.packages.preview(
-      body.packageId,
-      body.persons,
-      body.durationHours,
-    );
+    return this.packages.preview(body.packageId, Number(body.persons));
   }
 }

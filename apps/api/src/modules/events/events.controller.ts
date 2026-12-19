@@ -6,6 +6,7 @@ import {
   ParseUUIDPipe,
   ParseIntPipe,
   Post,
+  Put,
   UseGuards,
   Query,
 } from '@nestjs/common';
@@ -21,6 +22,7 @@ import { EventsService } from './events.service';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { CreateEventRequestDto } from './dto/create-event-request.dto';
 import { QuoteEventRequestDto } from './dto/quote-event-request.dto';
+import { EventInvitationDto } from './dto/event-invitation.dto';
 import { CancelEventRequestDto } from './dto/cancel-event-request.dto';
 import { Roles, UserRole } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -188,6 +190,16 @@ export class EventsController {
     @Body() dto: CancelEventRequestDto,
   ) {
     return this.eventsService.cancel(id, user, dto);
+  }
+
+  @Put('requests/:id/invitation')
+  @ApiOperation({ summary: 'Save the invitation card and get its link' })
+  saveInvitation(
+    @CurrentUser() user: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: EventInvitationDto,
+  ) {
+    return this.eventsService.saveInvitation(user.id, id, dto);
   }
 
   @Get('requests/:id/tickets')

@@ -14,6 +14,7 @@ import type { Response } from 'express';
 import * as QRCode from 'qrcode';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles, UserRole } from '../../common/decorators/roles.decorator';
+import { escapeHtml as esc } from '../../common/utils/html.util';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { CreateTicketBatchDto } from './dto/create-ticket-batch.dto';
 import { TicketBatchesService } from './ticket-batches.service';
@@ -44,9 +45,6 @@ export class TicketBatchesController {
     return this.service.report(id);
   }
 }
-
-const esc = (v: string) =>
-  v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 
 /** Public ticket link from the WhatsApp message (batches and gifted tickets). */
 @Controller('t')

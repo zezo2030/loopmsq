@@ -16,6 +16,8 @@ import { AdminNotificationsModule } from '../admin-notifications/admin-notificat
 import { ContentModule } from '../content/content.module';
 import { AdminConfigModule } from '../admin-config/admin-config.module';
 import { CouponsModule } from '../coupons/coupons.module';
+import { PackagesModule } from '../packages/packages.module';
+import { EventInvitationController } from './event-invitation.controller';
 
 @Module({
   imports: [
@@ -27,8 +29,13 @@ import { CouponsModule } from '../coupons/coupons.module';
     ContentModule,
     AdminConfigModule,
     CouponsModule,
+    PackagesModule,
   ],
-  controllers: [EventsPublicController, EventsController],
+  controllers: [
+    EventsPublicController,
+    EventsController,
+    EventInvitationController,
+  ],
   providers: [EventsService],
   exports: [EventsService],
 })

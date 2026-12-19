@@ -117,6 +117,11 @@ export class CreateEventRequestDto {
   @IsOptional()
   paymentMethod?: PaymentMethod;
 
+  @ApiPropertyOptional({ description: 'Event package (see GET /events/config)' })
+  @IsOptional()
+  @IsUUID()
+  packageId?: string;
+
   @ApiPropertyOptional({ description: 'Optional discount coupon code' })
   @IsOptional()
   @IsString()

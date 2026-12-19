@@ -59,6 +59,25 @@ export class EventRequest {
   @Column({ type: 'int' })
   persons: number;
 
+  /** Package as bought (see EventPackageSnapshot). */
+  @Column({ type: 'jsonb', nullable: true })
+  packageSnapshot: {
+    id: string;
+    name: string;
+    basePrice: number;
+    includedPersons: number;
+    pricePerPerson: number;
+    items: string[];
+  } | null;
+
+  /** Public invitation card: /i/<token>. */
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  invitationToken: string | null;
+
+  @Column({ type: 'jsonb', nullable: true })
+  invitation: { hostName: string; message: string | null } | null;
+
   @Column({ type: 'json', nullable: true })
   addOns: {
     id: string;

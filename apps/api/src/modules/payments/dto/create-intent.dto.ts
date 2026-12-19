@@ -152,6 +152,7 @@ export class CreatePaymentIntentDto {
     selectedTimeSlot: string;
     durationHours: number;
     persons: number;
+    packageId?: string;
     paymentOption: 'full' | 'deposit';
     addOns?: Array<{
       id: string;

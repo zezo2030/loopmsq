@@ -1518,6 +1518,7 @@ export class PaymentsService {
       // Slot availability check is done at confirm time. Pricing (persons
       // limit, extra persons, catalog add-on prices) comes from EventsService.
       const {
+        packageSnapshot,
         resolvedAddOns,
         hallRentalPrice,
         extraPersonsAmount,
@@ -1534,6 +1535,7 @@ export class PaymentsService {
         flowType: 'event_request_pay_first',
         userId,
         eventRequestPayload: { ...payload, addOns: resolvedAddOns },
+        packageSnapshot,
         totalAmount,
         depositAmount,
         hallRentalPrice,
@@ -2294,6 +2296,7 @@ export class PaymentsService {
           durationHours: 2,
           selectedTimeSlot: ep.selectedTimeSlot,
           persons: ep.persons,
+          packageSnapshot: pendingFlowContext.packageSnapshot ?? null,
           addOns: resolvedAddOns as any,
           notes: ep.notes,
           acceptedTerms: true,
@@ -2347,6 +2350,7 @@ export class PaymentsService {
           metadata: {
             eventRequestId: savedEventRequest.id,
             eventType: ep.type,
+            packageName: pendingFlowContext.packageSnapshot?.name ?? null,
             selectedTimeSlot: ep.selectedTimeSlot,
             paymentOption: ep.paymentOption,
             amountPaid: paidAmount,
