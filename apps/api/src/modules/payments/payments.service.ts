@@ -1622,7 +1622,9 @@ export class PaymentsService {
     else if (dto.tripRequestPayload)
       uniqueId = `tr_pf:${userId}:${this.stablePayloadHash(dto.tripRequestPayload)}`;
 
-    const idempotencyKey = `pay:intent:${uniqueId ?? 'unknown'}:${dto.method}`;
+    // A changed keep/gift choice needs its own intent, or the old choice is applied.
+    const choiceKey = dto.reward ? `:${this.stablePayloadHash(dto.reward)}` : '';
+    const idempotencyKey = `pay:intent:${uniqueId ?? 'unknown'}:${dto.method}${choiceKey}`;
     const exists = await this.redisService.get(idempotencyKey);
     if (exists) {
       return exists;
