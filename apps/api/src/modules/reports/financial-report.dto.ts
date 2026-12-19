@@ -41,6 +41,8 @@ export const OPERATIONS_TABS = [
   'events',
   'offers',
   'gifts',
+  'tickets',
+  'visits',
 ] as const;
 
 export class OperationsReportQueryDto {
@@ -48,9 +50,20 @@ export class OperationsReportQueryDto {
   @IsOptional() @IsDateString() to?: string;
   @IsOptional() @IsUUID() branchId?: string;
 
-  // events: event | trip; offers: coupon kind.
+  // events: event | trip; offers: coupon kind; tickets and visits: what was used.
   @IsOptional()
-  @IsIn(['event', 'trip', 'regular', 'welcome', 'campaign', 'reward'])
+  @IsIn([
+    'event',
+    'trip',
+    'regular',
+    'welcome',
+    'campaign',
+    'reward',
+    'ticket',
+    'offer',
+    'subscription',
+    'free',
+  ])
   kind?: string;
 
   // Orders paid with this method.

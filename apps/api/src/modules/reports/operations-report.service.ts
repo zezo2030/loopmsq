@@ -10,6 +10,8 @@ import {
   paymentState,
   summarizeCustomers,
   summarizeEvents,
+  summarizeTickets,
+  TicketCount,
 } from './operations-report';
 
 export type OpsFilters = {
@@ -59,6 +61,39 @@ function sql() {
         ]
       : [];
   return { params, add, period, channel, paidWith };
+}
+
+/** Every hall and offer ticket; the filters' conditions go inside each half. */
+function ticketsSql(q: ReturnType<typeof sql>, f: OpsFilters) {
+  const hall = q.paidWith(
+    `p."bookingId" = b.id OR p."eventRequestId" = er.id OR p."tripRequestId" = (b.metadata->>'tripRequestId')::uuid`,
+    f,
+  );
+  const offer = q.paidWith('p."offerBookingId" = ob.id', f);
+  const state = (status: string, until: string) => `CASE
+      WHEN ${status} = 'cancelled' THEN 'cancelled'
+      WHEN s."scannedAt" IS NOT NULL OR ${status} IN ('used', 'in_use') THEN 'used'
+      WHEN ${status} = 'expired' OR ${until} < now() THEN 'expired'
+      ELSE 'unused' END`;
+  return `
+    SELECT s.id, CASE WHEN er.id IS NOT NULL THEN 'event'
+        WHEN b.metadata->>'tripRequestId' IS NOT NULL THEN 'trip'
+        WHEN b."totalPrice" = 0 THEN 'free' ELSE 'ticket' END AS kind,
+      NULL AS title, b."userId", b."branchId", s."personCount" AS persons,
+      s."createdAt", s."scannedAt", s."staffId",
+      ${state('s.status::text', `COALESCE((b.metadata->>'expiresAt')::timestamptz, s."validUntil"::timestamptz)`)} AS state
+    FROM tickets s
+    JOIN bookings b ON b.id = s."bookingId"
+    LEFT JOIN event_requests er ON er."bookingId" = b.id
+    WHERE ${all(hall)}
+    UNION ALL
+    SELECT s.id, CASE WHEN ob."totalPrice" = 0 THEN 'free' ELSE 'offer' END,
+      ob."offerSnapshot"->>'title', ob."userId", s."branchId", 1,
+      s."createdAt", s."scannedAt", s."staffId",
+      ${state('s.status::text', `(s.metadata->>'validUntil')::timestamptz`)}
+    FROM offer_tickets s
+    JOIN offer_bookings ob ON ob.id = s."offerBookingId"
+    WHERE ob."paymentStatus" = 'completed' AND ${all(offer)}`;
 }
 const all = (w: string[]) => (w.length ? w.join(' AND ') : 'true');
 const cap = <T>(rows: T[]) => ({
@@ -339,6 +374,94 @@ export class OperationsReportService {
     };
   }
 
+  /** Tickets issued in the period, hall and offer alike: used, unused, expired, cancelled. */
+  async tickets(f: OpsFilters) {
+    const q = sql();
+    const base = ticketsSql(q, f);
+    const w = [
+      ...q.period('t."createdAt"', f),
+      ...(f.branchId ? [`t."branchId" = ${q.add(f.branchId)}`] : []),
+      ...(f.kind ? [`t.kind = ${q.add(f.kind)}`] : []),
+      ...(f.status ? [`t.state = ${q.add(f.status)}`] : []),
+    ];
+    const from = `FROM (${base}) t WHERE ${all(w)}`;
+    const [counts, rows]: [TicketCount[], Record<string, unknown>[]] =
+      await Promise.all([
+        this.ds.query(
+          `SELECT t.kind, t.state, COUNT(*)::int AS count ${from}
+           GROUP BY 1, 2 ORDER BY 1, 2`,
+          q.params,
+        ),
+        this.ds.query(
+          `SELECT t.*, u.name AS customer, br.name_ar AS "branchName"
+           FROM (SELECT t.* ${from} ORDER BY t."createdAt" DESC LIMIT ${MAX_ROWS + 1}) t
+           LEFT JOIN users u ON u.id = t."userId"
+           LEFT JOIN branches br ON br.id = t."branchId"
+           ORDER BY t."createdAt" DESC`,
+          q.params,
+        ),
+      ]);
+    return { ...summarizeTickets(counts), ...cap(rows) };
+  }
+
+  /**
+   * Customers by how often they came to each branch. A visit is one day with at
+   * least one scan (ticket or subscription), so a family's four tickets are one
+   * visit. The branch is the scanning employee's, else the ticket's own.
+   */
+  async visits(f: OpsFilters) {
+    const q = sql();
+    const subs = q.paidWith('p."subscriptionPurchaseId" = sp.id', f);
+    const w = [
+      ...q.period('v."at"', f),
+      ...(f.branchId ? [`v."branchId" = ${q.add(f.branchId)}`] : []),
+      ...(f.kind ? [`v.kind = ${q.add(f.kind)}`] : []),
+    ];
+    const rows: Record<string, unknown>[] = await this.ds.query(
+      `SELECT v."userId", v."branchId", u.name, u.phone, br.name_ar AS "branchName",
+         COUNT(DISTINCT (v."at"::timestamptz AT TIME ZONE 'Asia/Riyadh')::date)::int AS visits,
+         COUNT(*)::int AS scans, MIN(v."at") AS "firstVisit", MAX(v."at") AS "lastVisit"
+       FROM (
+         SELECT t."userId", COALESCE(st."branchId", t."branchId") AS "branchId",
+           t.kind, t."scannedAt" AS "at"
+         FROM (${ticketsSql(q, f)}) t
+         LEFT JOIN users st ON st.id = t."staffId"
+         WHERE t."scannedAt" IS NOT NULL
+         UNION ALL
+         SELECT sp."userId", l."branchId", 'subscription', l."createdAt"
+         FROM subscription_usage_logs l
+         JOIN subscription_purchases sp ON sp.id = l."subscriptionPurchaseId"
+         WHERE ${all(subs)}
+       ) v
+       JOIN users u ON u.id = v."userId"
+       LEFT JOIN branches br ON br.id = v."branchId"
+       WHERE ${all(w)}
+       GROUP BY v."userId", v."branchId", u.id, br.id
+       ORDER BY visits DESC, scans DESC, "lastVisit" DESC`,
+      q.params,
+    );
+    const visits = rows.reduce((s, r) => s + Number(r.visits), 0);
+    const customers = new Set(rows.map((r) => r.userId)).size;
+    const list = cap(rows);
+    return {
+      summary: {
+        customers,
+        visits,
+        avgVisits: customers ? Math.round((visits / customers) * 10) / 10 : 0,
+        // Came to the same branch on more than one day.
+        repeat: new Set(
+          rows.filter((r) => Number(r.visits) > 1).map((r) => r.userId),
+        ).size,
+      },
+      ...list,
+      rows: list.rows.map((r) => ({
+        ...r,
+        id: `${String(r.userId)}:${String(r.branchId)}`,
+        phone: this.phone(r.phone as string | null),
+      })),
+    };
+  }
+
   /** Coupon usage by kind (regular, welcome, campaign, reward) and offer package sales. */
   async offers(f: OpsFilters) {
     const q = sql();
@@ -476,12 +599,12 @@ export class OperationsReportService {
     if (f.branchId) rw.push(`x."branchId" = ${r.add(f.branchId)}`);
     const grants: Record<string, unknown>[] = await this.ds.query(
       `SELECT x.*, br.name_ar AS "branchName" FROM (
-         SELECT gr.id, gr."paymentId", gr.choice, gr."createdAt", gr."expiresAt", rr.name AS title, rr."rewardType",
+         SELECT gr.id, gr."walletAmount", gr."paymentId", gr.choice, gr."createdAt", gr."expiresAt", rr.name AS title, rr."rewardType",
            u.name AS customer, gr."recipientName",
            COALESCE(b."branchId", (SELECT p."branchId" FROM (${PAYMENTS_BASE_SQL}) p WHERE p.id = gr."paymentId")) AS "branchId",
-           (COALESCE(c."usageCount", 0) > 0 OR EXISTS (
+           (gr."walletAmount" IS NOT NULL OR COALESCE(c."usageCount", 0) > 0 OR EXISTS (
              SELECT 1 FROM tickets t WHERE t."bookingId" = gr."bookingId" AND t.status = 'used')) AS used,
-           COALESCE((SELECT SUM(rd."discountAmount") FROM coupon_redemptions rd
+           COALESCE(gr."walletAmount", (SELECT SUM(rd."discountAmount") FROM coupon_redemptions rd
              WHERE rd."couponId" = gr."couponId"), 0) AS value
          FROM reward_grants gr
          JOIN reward_rules rr ON rr.id = gr."ruleId"

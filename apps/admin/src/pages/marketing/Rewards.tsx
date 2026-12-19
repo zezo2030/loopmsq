@@ -11,17 +11,21 @@ import { resolveFileUrlWithBust } from '../../shared/url'
 
 const PRODUCT_TYPES = ['ticket', 'offer', 'subscription', 'event', 'trip'] as const
 type ProductType = (typeof PRODUCT_TYPES)[number]
+const REWARD_TYPES = ['free', 'percentage', 'fixed', 'wallet_percentage', 'wallet_fixed'] as const
+type RewardType = (typeof REWARD_TYPES)[number]
+// Wallet credit and referral goals go to the customer only.
+const isWallet = (v?: RewardType) => !!v?.startsWith('wallet_')
 
 type Rule = {
   id: string
   name: string
   isActive: boolean
   branchIds: string[] | null
-  conditionProductType: ProductType
+  conditionProductType: ProductType | 'referral'
   conditionProductId: string | null
   conditionQuantity: number
   minAmount: string | number | null
-  rewardType: 'free' | 'percentage' | 'fixed'
+  rewardType: RewardType
   rewardValue: string | number | null
   rewardProductType: ProductType
   rewardProductId: string | null
@@ -29,6 +33,8 @@ type Rule = {
   beneficiary: 'self' | 'gift' | 'both'
   validityDays: number
   perCustomerLimit: number | null
+  totalLimit: number | null
+  giftNewUsersOnly: boolean
   startsAt: string | null
   endsAt: string | null
   imageUrl: string | null
@@ -41,6 +47,7 @@ type Grant = {
   recipientName: string | null
   recipientPhoneMasked: string | null
   couponId: string | null
+  walletAmount: string | null
   bookingId: string | null
   whatsappMessageId: string | null
   expiresAt: string
@@ -54,6 +61,9 @@ type Branch = { id: string; name_ar: string }
 type FormValues = Omit<Rule, 'id' | 'startsAt' | 'endsAt' | 'grantsCount'> & {
   window?: [dayjs.Dayjs | null, dayjs.Dayjs | null]
 }
+
+const selfOnly = (get: (name: string) => unknown) =>
+  get('conditionProductType') === 'referral' || isWallet(get('rewardType') as RewardType)
 
 const num = (v: unknown) => (v == null || v === '' ? null : Number(v))
 
@@ -112,10 +122,12 @@ export default function Rewards() {
   })
 
   const branchName = (id: string) => branches?.find((b) => b.id === id)?.name_ar || id
-  const productOptions = (type?: ProductType) => (products || []).filter((p) => p.type === type)
+  const productOptions = (type?: ProductType | 'referral') => (products || []).filter((p) => p.type === type)
   const ptLabel = (v: string) => t(`coupons.pt_${v}`)
   const rewardText = (r: Pick<Rule, 'rewardType' | 'rewardValue' | 'rewardProductType'>) =>
-    r.rewardType === 'free'
+    isWallet(r.rewardType)
+      ? t('rewards.wallet_of', { value: r.rewardType === 'wallet_percentage' ? `${Number(r.rewardValue)}%` : `${Number(r.rewardValue)} ${t('rewards.sar')}` })
+      : r.rewardType === 'free'
       ? t('rewards.free_of', { product: ptLabel(r.rewardProductType) })
       : t('rewards.discount_of', {
           value: r.rewardType === 'percentage' ? `${Number(r.rewardValue)}%` : `${Number(r.rewardValue)} ${t('rewards.sar')}`,
@@ -139,23 +151,27 @@ export default function Rewards() {
 
   const submit = (v: FormValues) => {
     const [startsAt, endsAt] = v.window || []
+    const referral = v.conditionProductType === 'referral'
+    const beneficiary = referral || isWallet(v.rewardType) ? 'self' : v.beneficiary
     save.mutate({
       name: v.name,
       isActive: v.isActive,
       branchIds: v.branchIds?.length ? v.branchIds : null,
       conditionProductType: v.conditionProductType,
-      conditionProductId: v.conditionProductId || null,
+      conditionProductId: referral ? null : v.conditionProductId || null,
       conditionQuantity: v.conditionQuantity,
       minAmount: num(v.minAmount),
       rewardType: v.rewardType,
       rewardValue: num(v.rewardValue),
-      rewardProductType: v.rewardProductType,
+      rewardProductType: v.rewardProductType || 'ticket',
       // A free ticket is plain hall entry, not a specific offer.
-      rewardProductId: v.rewardType === 'free' && v.rewardProductType === 'ticket' ? null : v.rewardProductId || null,
+      rewardProductId: isWallet(v.rewardType) || (v.rewardType === 'free' && v.rewardProductType === 'ticket') ? null : v.rewardProductId || null,
       ticketHours: v.rewardType === 'free' && v.rewardProductType === 'ticket' ? v.ticketHours : null,
-      beneficiary: v.beneficiary,
+      beneficiary,
       validityDays: v.validityDays,
       perCustomerLimit: num(v.perCustomerLimit),
+      totalLimit: num(v.totalLimit),
+      giftNewUsersOnly: beneficiary !== 'self' && !!v.giftNewUsersOnly,
       startsAt: startsAt ? startsAt.startOf('day').toISOString() : null,
       endsAt: endsAt ? endsAt.endOf('day').toISOString() : null,
       imageUrl: v.imageUrl || null,
@@ -178,16 +194,17 @@ export default function Rewards() {
           { title: t('rewards.name'), dataIndex: 'name' },
           {
             title: t('rewards.condition'),
-            render: (_, r) => t('rewards.buy_n', { n: r.conditionQuantity, product: ptLabel(r.conditionProductType) }),
+            render: (_, r) => r.conditionProductType === 'referral' ? t('rewards.refer_n', { n: r.conditionQuantity }) : t('rewards.buy_n', { n: r.conditionQuantity, product: ptLabel(r.conditionProductType) }),
           },
           { title: t('rewards.reward'), render: (_, r) => rewardText(r) },
-          { title: t('rewards.beneficiary'), render: (_, r) => <Tag>{t(`rewards.b_${r.beneficiary}`)}</Tag> },
+          { title: t('rewards.beneficiary'), render: (_, r) => <><Tag>{t(`rewards.b_${r.beneficiary}`)}</Tag>{r.giftNewUsersOnly && <Tag color="gold">{t('rewards.new_users_only')}</Tag>}</> },
           {
             title: t('rewards.branches'),
             render: (_, r) => (r.branchIds?.length ? r.branchIds.map(branchName).join('، ') : t('rewards.all_branches')),
           },
           { title: t('rewards.validity_days'), dataIndex: 'validityDays' },
           { title: t('rewards.per_customer'), render: (_, r) => r.perCustomerLimit ?? '∞' },
+          { title: t('rewards.total_limit'), render: (_, r) => r.totalLimit ?? '∞' },
           {
             title: t('rewards.grants'),
             render: (_, r) => <Button type="link" onClick={() => setGrantsOf(r)}>{r.grantsCount ?? 0}</Button>,
@@ -232,7 +249,10 @@ export default function Rewards() {
           <Typography.Title level={5}>{t('rewards.condition')}</Typography.Title>
           <Space wrap align="start">
             <Form.Item name="conditionProductType" label={t('rewards.product_type')} rules={[{ required: true }]}>
-              <Select style={{ width: 160 }} options={PRODUCT_TYPES.map((v) => ({ value: v, label: ptLabel(v) }))} onChange={() => form.setFieldValue('conditionProductId', null)} />
+              <Select style={{ width: 160 }} options={[...PRODUCT_TYPES.map((v) => ({ value: v as string, label: ptLabel(v) })), { value: 'referral', label: t('rewards.referral') }]} onChange={(v) => {
+                form.setFieldValue('conditionProductId', null)
+                if (v === 'referral' && form.getFieldValue('rewardType') === 'wallet_percentage') form.setFieldValue('rewardType', 'wallet_fixed')
+              }} />
             </Form.Item>
             <Form.Item noStyle shouldUpdate={(a, b) => a.conditionProductType !== b.conditionProductType}>
               {({ getFieldValue }) => productOptions(getFieldValue('conditionProductType')).length > 0 && (
@@ -249,16 +269,30 @@ export default function Rewards() {
             </Form.Item>
           </Space>
 
+          <Form.Item noStyle shouldUpdate={(a, b) => a.conditionProductType !== b.conditionProductType}>
+            {({ getFieldValue }) => getFieldValue('conditionProductType') === 'referral' && (
+              <Alert type="info" showIcon style={{ marginBottom: 16 }} message={t('rewards.referral_hint')} />
+            )}
+          </Form.Item>
+
           <Typography.Title level={5}>{t('rewards.reward')}</Typography.Title>
-          <Form.Item name="rewardType" label={t('rewards.reward_type')} rules={[{ required: true }]}>
-            <Radio.Group options={(['free', 'percentage', 'fixed'] as const).map((v) => ({ value: v, label: t(`rewards.rt_${v}`) }))} />
+          <Form.Item noStyle shouldUpdate={(a, b) => a.conditionProductType !== b.conditionProductType}>
+            {({ getFieldValue }) => (
+              <Form.Item name="rewardType" label={t('rewards.reward_type')} rules={[{ required: true }]}>
+                <Radio.Group options={REWARD_TYPES.map((v) => ({ value: v, label: t(`rewards.rt_${v}`), disabled: v === 'wallet_percentage' && getFieldValue('conditionProductType') === 'referral' }))} />
+              </Form.Item>
+            )}
           </Form.Item>
           <Space wrap align="start">
-            <Form.Item name="rewardProductType" label={t('rewards.product_type')} rules={[{ required: true }]}>
-              <Select style={{ width: 160 }} options={PRODUCT_TYPES.map((v) => ({ value: v, label: ptLabel(v) }))} onChange={() => form.setFieldValue('rewardProductId', null)} />
+            <Form.Item noStyle shouldUpdate={(a, b) => a.rewardType !== b.rewardType}>
+              {({ getFieldValue }) => !isWallet(getFieldValue('rewardType')) && (
+                <Form.Item name="rewardProductType" label={t('rewards.product_type')} rules={[{ required: true }]}>
+                  <Select style={{ width: 160 }} options={PRODUCT_TYPES.map((v) => ({ value: v, label: ptLabel(v) }))} onChange={() => form.setFieldValue('rewardProductId', null)} />
+                </Form.Item>
+              )}
             </Form.Item>
             <Form.Item noStyle shouldUpdate={(a, b) => a.rewardType !== b.rewardType || a.rewardProductType !== b.rewardProductType}>
-              {({ getFieldValue }) => !(getFieldValue('rewardType') === 'free' && getFieldValue('rewardProductType') === 'ticket') && productOptions(getFieldValue('rewardProductType')).length > 0 && (
+              {({ getFieldValue }) => !isWallet(getFieldValue('rewardType')) && !(getFieldValue('rewardType') === 'free' && getFieldValue('rewardProductType') === 'ticket') && productOptions(getFieldValue('rewardProductType')).length > 0 && (
                 <Form.Item name="rewardProductId" label={t('rewards.product_optional')}>
                   <Select allowClear style={{ width: 220 }} options={productOptions(getFieldValue('rewardProductType'))} />
                 </Form.Item>
@@ -267,15 +301,16 @@ export default function Rewards() {
             <Form.Item noStyle shouldUpdate={(a, b) => a.rewardType !== b.rewardType || a.rewardProductType !== b.rewardProductType}>
               {({ getFieldValue }) => {
                 const free = getFieldValue('rewardType') === 'free'
+                const percent = getFieldValue('rewardType')?.endsWith('percentage')
                 return (
                   <>
                     <Form.Item
                       name="rewardValue"
-                      label={free ? t('rewards.free_cap') : getFieldValue('rewardType') === 'percentage' ? t('rewards.percent') : t('rewards.amount')}
-                      extra={free ? t('rewards.free_cap_hint') : undefined}
+                      label={free ? t('rewards.free_cap') : percent ? t('rewards.percent') : t('rewards.amount')}
+                      extra={free ? t('rewards.free_cap_hint') : getFieldValue('rewardType') === 'wallet_percentage' ? t('rewards.wallet_percent_hint') : undefined}
                       rules={free ? [] : [{ required: true }]}
                     >
-                      <InputNumber min={0.01} max={getFieldValue('rewardType') === 'percentage' ? 100 : undefined} />
+                      <InputNumber min={0.01} max={percent ? 100 : undefined} />
                     </Form.Item>
                     {free && getFieldValue('rewardProductType') === 'ticket' && (
                       <Form.Item name="ticketHours" label={t('rewards.ticket_hours')} extra={t('rewards.ticket_hours_hint')} rules={[{ required: true }]}>
@@ -287,8 +322,19 @@ export default function Rewards() {
               }}
             </Form.Item>
           </Space>
-          <Form.Item name="beneficiary" label={t('rewards.beneficiary')} rules={[{ required: true }]}>
-            <Radio.Group options={(['self', 'gift', 'both'] as const).map((v) => ({ value: v, label: t(`rewards.b_${v}`) }))} />
+          <Form.Item noStyle shouldUpdate>
+            {({ getFieldValue }) => !selfOnly(getFieldValue) && (
+              <>
+                <Form.Item name="beneficiary" label={t('rewards.beneficiary')} rules={[{ required: true }]}>
+                  <Radio.Group options={(['self', 'gift', 'both'] as const).map((v) => ({ value: v, label: t(`rewards.b_${v}`) }))} />
+                </Form.Item>
+                {getFieldValue('beneficiary') !== 'self' && (
+                  <Form.Item name="giftNewUsersOnly" label={t('rewards.new_users_only')} extra={t('rewards.new_users_only_hint')} valuePropName="checked">
+                    <Switch />
+                  </Form.Item>
+                )}
+              </>
+            )}
           </Form.Item>
           <Space wrap align="start">
             <Form.Item name="validityDays" label={t('rewards.validity_days')} rules={[{ required: true }]}>
@@ -297,12 +343,15 @@ export default function Rewards() {
             <Form.Item name="perCustomerLimit" label={t('rewards.per_customer')} extra={t('rewards.per_customer_hint')}>
               <InputNumber min={1} />
             </Form.Item>
+            <Form.Item name="totalLimit" label={t('rewards.total_limit')} extra={t('rewards.total_limit_hint')}>
+              <InputNumber min={1} />
+            </Form.Item>
             <Form.Item name="window" label={t('rewards.window')}>
               <DatePicker.RangePicker allowEmpty={[true, true]} />
             </Form.Item>
           </Space>
-          <Form.Item noStyle shouldUpdate={(a, b) => a.beneficiary !== b.beneficiary || a.imageUrl !== b.imageUrl}>
-            {({ getFieldValue }) => getFieldValue('beneficiary') !== 'self' && (
+          <Form.Item noStyle shouldUpdate>
+            {({ getFieldValue }) => !selfOnly(getFieldValue) && getFieldValue('beneficiary') !== 'self' && (
               <Form.Item label={t('rewards.gift_image')} extra={t('rewards.gift_image_hint')} required>
                 <Space direction="vertical">
                   {getFieldValue('imageUrl') && <Image src={resolveFileUrlWithBust(getFieldValue('imageUrl'))} width={200} style={{ borderRadius: 8 }} />}
@@ -324,12 +373,12 @@ export default function Rewards() {
               </Form.Item>
             )}
           </Form.Item>
-          <Form.Item noStyle shouldUpdate={(a, b) => a.beneficiary !== b.beneficiary}>
+          <Form.Item noStyle shouldUpdate>
             {({ getFieldValue }) => (
               <Form.Item
                 name="imageUrl"
                 hidden
-                rules={getFieldValue('beneficiary') !== 'self' ? [{ required: true, message: t('rewards.gift_image_required') }] : []}
+                rules={!selfOnly(getFieldValue) && getFieldValue('beneficiary') !== 'self' ? [{ required: true, message: t('rewards.gift_image_required') }] : []}
               >
                 <Input />
               </Form.Item>
@@ -348,7 +397,7 @@ export default function Rewards() {
             { title: t('rewards.granted_at'), render: (_, g) => dayjs(g.createdAt).format('YYYY-MM-DD HH:mm') },
             { title: t('rewards.choice'), render: (_, g) => <Tag color={g.choice === 'gift' ? 'magenta' : 'blue'}>{t(`rewards.c_${g.choice}`)}</Tag> },
             { title: t('rewards.recipient'), render: (_, g) => (g.choice === 'gift' ? `${g.recipientName ?? ''} ${g.recipientPhoneMasked ?? ''}` : '—') },
-            { title: t('rewards.issued_as'), render: (_, g) => (g.bookingId ? t('rewards.as_ticket') : t('rewards.as_coupon')) },
+            { title: t('rewards.issued_as'), render: (_, g) => (g.walletAmount != null ? `${t('rewards.as_wallet')} ${Number(g.walletAmount)} ${t('rewards.sar')}` : g.bookingId ? t('rewards.as_ticket') : t('rewards.as_coupon')) },
             { title: t('rewards.whatsapp'), render: (_, g) => (g.whatsappMessageId ? t('rewards.yes') : '—') },
             { title: t('rewards.expires'), render: (_, g) => dayjs(g.expiresAt).format('YYYY-MM-DD') },
           ]}

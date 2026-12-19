@@ -7,8 +7,11 @@ import { hashTicketToken } from '../ticket-batches/ticket-batches.service';
 import {
   RewardContext,
   RewardsService,
+  goalKey,
   rewardLabel,
   ruleApplies,
+  ruleDescription,
+  walletCredit,
 } from './rewards.service';
 
 const rule = (over: Partial<RewardRule> = {}): RewardRule =>
@@ -87,6 +90,40 @@ describe('ruleApplies', () => {
   });
 });
 
+describe('wallet rewards, referral goals and "first N"', () => {
+  it('credits a percentage of what was paid, or a fixed amount', () => {
+    const pct = { rewardType: 'wallet_percentage', rewardValue: 10 } as const;
+    expect(walletCredit(pct, 155.55)).toBe(15.56);
+    expect(walletCredit(pct, 0)).toBe(0);
+    expect(
+      walletCredit({ rewardType: 'wallet_fixed', rewardValue: 25 }, 0),
+    ).toBe(25);
+  });
+
+  it('gives each goal its own stable uuid', () => {
+    const k = goalKey('r1', 'u1', 1);
+    expect(k).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+    expect(goalKey('r1', 'u1', 1)).toBe(k);
+    expect(goalKey('r1', 'u1', 2)).not.toBe(k);
+  });
+
+  it('describes them', () => {
+    expect(
+      ruleDescription(
+        rule({
+          conditionProductType: 'referral',
+          conditionQuantity: 5,
+          rewardType: 'wallet_fixed',
+          rewardValue: 50,
+          totalLimit: 100,
+        }),
+      ),
+    ).toBe(
+      'ادعُ 5 من العملاء الجدد، وبعد أول عملية شراء لكل منهم تحصل على رصيد 50 ر.س في محفظتك (لأول 100 شخص)',
+    );
+  });
+});
+
 describe('RewardsService', () => {
   const payment = (metadata: any = null) =>
     ({
@@ -102,6 +139,8 @@ describe('RewardsService', () => {
     granted?: number;
     payment?: Payment;
     existing?: boolean;
+    people?: number;
+    goal?: { count: number };
     offer?: Partial<OfferProduct>;
     users?: { id: string; phone: string }[];
   }) {
@@ -125,6 +164,13 @@ describe('RewardsService', () => {
         return { ...x, id: 'c1' };
       }),
       insert: jest.fn(),
+      query: jest.fn(async (sql: string) =>
+        sql.includes('COUNT(DISTINCT') ? [{ n: opts.people ?? 0 }] : [],
+      ),
+    };
+    const wallet = {
+      creditWallet: jest.fn(),
+      getWalletBalance: jest.fn().mockResolvedValue({ balance: 15 }),
     };
     const dataSource = {
       getRepository: jest.fn((e) =>
@@ -137,11 +183,19 @@ describe('RewardsService', () => {
                 find: jest.fn().mockResolvedValue(opts.users ?? []),
               },
       ),
-      query: jest.fn(async (sql: string) =>
-        sql.includes('FROM bookings')
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes('referral_attributions'))
+          return Array.from({ length: opts.goal?.count ?? 0 }, () => ({
+            createdAt: new Date(),
+            amount: 100,
+          }));
+        if (sql.includes('referral_earnings'))
+          return opts.goal ? [{ referrerId: 'inviter' }] : [];
+        if (sql.includes('COUNT(DISTINCT')) return [{ n: opts.people ?? 0 }];
+        return sql.includes('FROM bookings')
           ? [{ userId: 'u1', branchId: 'b1', quantity: 3 }]
-          : [],
-      ),
+          : [];
+      }),
       transaction: jest.fn((cb) => cb(m)),
     };
     const bookings = {
@@ -151,6 +205,7 @@ describe('RewardsService', () => {
     };
     const notifications = {
       queueWhatsAppTemplates: jest.fn().mockResolvedValue(['wa1']),
+      enqueue: jest.fn(),
     };
     const config = { get: jest.fn() };
     const service = new RewardsService(
@@ -161,8 +216,9 @@ describe('RewardsService', () => {
       notifications as any,
       { decrypt: (v: string) => v } as any,
       config as any,
+      wallet as any,
     );
-    return { service, grants, m, saved, bookings, notifications };
+    return { service, grants, m, saved, bookings, notifications, wallet };
   }
 
   it('keep + free ticket: issues a ticket that expires with the reward', async () => {
@@ -317,6 +373,100 @@ describe('RewardsService', () => {
     const g = await service.grantForPayment('pay1');
     expect(g?.choice).toBe('keep');
     expect(notifications.queueWhatsAppTemplates).not.toHaveBeenCalled();
+  });
+
+  const walletRule = (over: Partial<RewardRule> = {}) =>
+    rule({
+      rewardType: 'wallet_percentage',
+      rewardValue: 10,
+      beneficiary: 'self',
+      ...over,
+    });
+
+  it('wallet reward: credits 10% of the payment once, as a reward', async () => {
+    const { service, wallet, bookings, saved } = setup({
+      rules: [walletRule()],
+    });
+    const g = await service.grantForPayment('pay1');
+    expect(wallet.creditWallet).toHaveBeenCalledWith(
+      'u1',
+      15,
+      expect.objectContaining({ reference: 'reward:pay1', method: 'reward' }),
+    );
+    expect(g).toMatchObject({ choice: 'keep', walletAmount: 15 });
+    expect(bookings.createFreeTicketForAdmin).not.toHaveBeenCalled();
+    expect(saved).toHaveLength(0);
+  });
+
+  it('"first N people": nothing once N others have it, rechecked under a lock', async () => {
+    const full = setup({ rules: [walletRule({ totalLimit: 2 })], people: 2 });
+    expect(await full.service.grantForPayment('pay1')).toBeNull();
+    expect(full.wallet.creditWallet).not.toHaveBeenCalled();
+
+    const last = setup({ rules: [walletRule({ totalLimit: 2 })], people: 1 });
+    // Another payment takes the last place between the check and the claim.
+    last.m.query.mockImplementation(async (sql: string) =>
+      sql.includes('COUNT(DISTINCT') ? [{ n: 2 }] : [],
+    );
+    expect(await last.service.grantForPayment('pay1')).toBeNull();
+    expect(last.m.query.mock.calls[0][0]).toContain('FOR UPDATE');
+    expect(last.wallet.creditWallet).not.toHaveBeenCalled();
+  });
+
+  it('gift to new users only: a registered number gets nothing', async () => {
+    const only = (beneficiary: 'gift' | 'both', users: any[]) =>
+      setup({
+        rules: [rule({ giftNewUsersOnly: true, beneficiary })],
+        payment: giftPayment(),
+        users,
+      });
+    const known = [{ id: 'u9', phone: '0551234567' }];
+    expect(
+      await only('gift', known).service.grantForPayment('pay1'),
+    ).toBeNull();
+    expect(
+      await only('both', known).service.grantForPayment('pay1'),
+    ).toMatchObject({ choice: 'keep' });
+    expect(
+      await only('gift', []).service.grantForPayment('pay1'),
+    ).toMatchObject({
+      choice: 'gift',
+    });
+  });
+
+  it('referral goal: pays the inviter at the Nth new customer, not before', async () => {
+    const goal = walletRule({
+      conditionProductType: 'referral',
+      conditionQuantity: 3,
+      rewardType: 'wallet_fixed',
+      rewardValue: 50,
+      createdAt: new Date(Date.now() - 1000),
+    });
+    const run = async (count: number, granted = 0, over = {}) => {
+      const x = setup({
+        rules: [{ ...goal, ...over } as RewardRule],
+        goal: { count },
+        granted,
+      });
+      // The friend's own purchase matches no rule.
+      jest.spyOn(x.service, 'findRule').mockResolvedValue(null);
+      await x.service.grantForPayment('pay1');
+      return x.wallet.creditWallet.mock.calls;
+    };
+    expect(await run(2)).toHaveLength(0);
+    expect(await run(3)).toEqual([
+      [
+        'inviter',
+        50,
+        expect.objectContaining({
+          reference: `reward:${goalKey('r1', 'inviter', 1)}`,
+        }),
+      ],
+    ]);
+    expect(await run(3, 1)).toHaveLength(0);
+    expect(await run(6, 1)).toHaveLength(1);
+    expect(await run(6, 1, { perCustomerLimit: 1 })).toHaveLength(0);
+    expect(await run(3, 0, { minAmount: 200 })).toHaveLength(0);
   });
 
   it('per-customer limit stops further rewards', async () => {

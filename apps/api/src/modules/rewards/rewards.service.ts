@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { DataSource, In, IsNull, MoreThan, Not, Repository } from 'typeorm';
 import type { CouponProductType } from '../../database/entities/coupon.entity';
 import { Coupon } from '../../database/entities/coupon.entity';
@@ -34,6 +34,7 @@ import {
 import { hashCouponPhone } from '../coupons/coupons.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { hashTicketToken } from '../ticket-batches/ticket-batches.service';
+import { WalletService } from '../wallet/wallet.service';
 import {
   CreateRewardRuleDto,
   RewardChoiceDto,
@@ -86,9 +87,37 @@ export function ruleApplies(
   return true;
 }
 
+const isWallet = (rule: Pick<RewardRule, 'rewardType'>) =>
+  rule.rewardType.startsWith('wallet_');
+
+/** SAR credited by a wallet reward: a % of what was actually paid, or the fixed amount. */
+export function walletCredit(
+  rule: Pick<RewardRule, 'rewardType' | 'rewardValue'>,
+  paid: number,
+): number {
+  const value = Number(rule.rewardValue);
+  return rule.rewardType === 'wallet_fixed'
+    ? value
+    : Math.round(paid * value) / 100;
+}
+
+/** Stable uuid for a customer's nth goal, so the unique paymentId stops double grants. */
+export function goalKey(ruleId: string, userId: string, nth: number): string {
+  const h = createHash('sha256')
+    .update(`${ruleId}:${userId}:${nth}`)
+    .digest('hex');
+  return h
+    .slice(0, 32)
+    .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+}
+
 export function rewardLabel(
   rule: Pick<RewardRule, 'rewardType' | 'rewardValue' | 'rewardProductType'>,
 ): string {
+  if (rule.rewardType === 'wallet_fixed')
+    return `رصيد ${Number(rule.rewardValue)} ر.س في محفظتك`;
+  if (rule.rewardType === 'wallet_percentage')
+    return `رصيد ${Number(rule.rewardValue)}% من المدفوع في محفظتك`;
   if (rule.rewardType === 'free') return FREE_LABELS[rule.rewardProductType];
   return `خصم ${campaignDiscountLabel({
     discountType: rule.rewardType === 'fixed' ? 'fixed' : 'percentage',
@@ -96,14 +125,28 @@ export function rewardLabel(
   })} على ${PRODUCT_LABELS[rule.rewardProductType]}`;
 }
 
+/** Said before paying, since without a new number this reward is not given. */
+const giftNote = (rule: RewardRule) =>
+  rule.giftNewUsersOnly && rule.beneficiary === 'gift'
+    ? ' (تُهدى لمستخدم جديد فقط)'
+    : '';
+
 /** «اشترِ 3 من التذاكر واحصل على تذكرة دخول مجانية» — the rule as the app shows it. */
 export function ruleDescription(rule: RewardRule): string {
+  const first = rule.totalLimit != null ? ` (لأول ${rule.totalLimit} شخص)` : '';
+  if (rule.conditionProductType === 'referral') {
+    const least =
+      rule.minAmount != null
+        ? ` بقيمة ${Number(rule.minAmount)} ر.س أو أكثر`
+        : '';
+    return `ادعُ ${rule.conditionQuantity} من العملاء الجدد، وبعد أول عملية شراء لكل منهم${least} تحصل على ${rewardLabel(rule)}${first}`;
+  }
   const what = PRODUCT_LABELS[rule.conditionProductType];
   const min =
     rule.minAmount != null
       ? ` بقيمة ${Number(rule.minAmount)} ر.س أو أكثر`
       : '';
-  return `اشترِ ${rule.conditionQuantity} من ${what}${min} واحصل على ${rewardLabel(rule)}`;
+  return `اشترِ ${rule.conditionQuantity} من ${what}${min} واحصل على ${rewardLabel(rule)}${giftNote(rule)}${first}`;
 }
 
 type MineRow = Pick<
@@ -120,6 +163,7 @@ type MineRow = Pick<
   senderName: string | null;
   received: boolean;
   ticketUsed: boolean;
+  walletAmount: string | null;
 };
 
 type PurchaseRow = {
@@ -189,6 +233,7 @@ export class RewardsService {
     private readonly notifications: NotificationsService,
     private readonly encryption: EncryptionService,
     private readonly config: ConfigService,
+    private readonly wallet: WalletService,
   ) {}
 
   // ---- Admin ----
@@ -201,8 +246,25 @@ export class RewardsService {
   }
 
   private check(rule: Partial<RewardRule>) {
-    if (rule.rewardType === 'percentage' && Number(rule.rewardValue) > 100) {
+    if (
+      rule.rewardType?.endsWith('percentage') &&
+      Number(rule.rewardValue) > 100
+    ) {
       throw new BadRequestException('Percentage reward cannot exceed 100%');
+    }
+    const referral = rule.conditionProductType === 'referral';
+    if (referral && rule.rewardType === 'wallet_percentage') {
+      throw new BadRequestException(
+        'A referral goal has no purchase to take a percentage of; use a fixed amount',
+      );
+    }
+    if (
+      rule.beneficiary !== 'self' &&
+      (referral || rule.rewardType?.startsWith('wallet_'))
+    ) {
+      throw new BadRequestException(
+        'Wallet credit and referral goals go to the customer only',
+      );
     }
     if (rule.beneficiary !== 'self' && !rule.imageUrl) {
       throw new BadRequestException('A giftable reward needs an image');
@@ -288,6 +350,21 @@ export class RewardsService {
     return Math.max(1, Number(offer.ticketConfig?.paidTicketCount) || 1);
   }
 
+  /** True once "first N people" is full; a customer already among them still qualifies. */
+  private async isFull(
+    rule: RewardRule,
+    userId: string | undefined,
+    m: Pick<DataSource, 'query'> = this.dataSource,
+  ): Promise<boolean> {
+    if (rule.totalLimit == null) return false;
+    const [r] = await m.query<{ n: number }[]>(
+      `SELECT COUNT(DISTINCT "userId")::int AS n FROM reward_grants
+        WHERE "ruleId" = $1 AND "userId" IS DISTINCT FROM $2::uuid`,
+      [rule.id, userId ?? null],
+    );
+    return r.n >= rule.totalLimit;
+  }
+
   /** The rule this purchase earns, best (largest condition) first, within its per-customer limit. */
   async findRule(input: RewardContext): Promise<RewardRule | null> {
     const ctx = await this.withTickets(input);
@@ -311,6 +388,7 @@ export class RewardsService {
         });
         if (used >= rule.perCustomerLimit) continue;
       }
+      if (await this.isFull(rule, ctx.userId)) continue;
       return rule;
     }
     return null;
@@ -336,18 +414,21 @@ export class RewardsService {
       },
       order: { conditionQuantity: 'ASC', createdAt: 'DESC' },
     });
-    return rules
-      .filter(
-        (r) =>
-          (!r.startsAt || new Date(r.startsAt) <= now) &&
-          (!r.endsAt || new Date(r.endsAt) >= now) &&
-          (!q.branchId ||
-            !r.branchIds?.length ||
-            r.branchIds.includes(q.branchId)) &&
-          (!q.productId ||
-            !r.conditionProductId ||
-            r.conditionProductId === q.productId),
-      )
+    const shown = rules.filter(
+      (r) =>
+        r.conditionProductType !== 'referral' &&
+        (!r.startsAt || new Date(r.startsAt) <= now) &&
+        (!r.endsAt || new Date(r.endsAt) >= now) &&
+        (!q.branchId ||
+          !r.branchIds?.length ||
+          r.branchIds.includes(q.branchId)) &&
+        (!q.productId ||
+          !r.conditionProductId ||
+          r.conditionProductId === q.productId),
+    );
+    const full = await Promise.all(shown.map((r) => this.isFull(r, undefined)));
+    return shown
+      .filter((_, i) => !full[i])
       .map((r) => ({
         id: r.id,
         name: r.name,
@@ -361,21 +442,38 @@ export class RewardsService {
   }
 
   async preview(userId: string, dto: RewardPreviewDto) {
-    const rule = await this.findRule({ ...dto, userId });
+    const { giftPhone, ...ctx } = dto;
+    const rule = await this.findRule({ ...ctx, userId });
     if (!rule) return { reward: null };
+    const phone = giftPhone ? toSaudiE164(giftPhone) : null;
     return {
       reward: {
         ruleId: rule.id,
         name: rule.name,
-        label: rewardLabel(rule),
+        label: rewardLabel(rule) + giftNote(rule),
         rewardType: rule.rewardType,
         rewardValue: rule.rewardValue != null ? Number(rule.rewardValue) : null,
         rewardProductType: rule.rewardProductType,
         rewardProductId: rule.rewardProductId,
         beneficiary: rule.beneficiary,
         validityDays: rule.validityDays,
+        giftNewUsersOnly: rule.giftNewUsersOnly,
+        // null when there is nothing to check.
+        giftPhoneIsNew:
+          rule.giftNewUsersOnly && phone
+            ? !(await this.accountOf(hashCouponPhone(phone)))
+            : null,
       },
     };
+  }
+
+  /** The account registered with this phone hash, if any. */
+  private async accountOf(phoneHash: string): Promise<string | null> {
+    const accounts = await accountsByPhoneHash(
+      this.dataSource.getRepository(User),
+      this.encryption,
+    );
+    return accounts.get(phoneHash) ?? null;
   }
 
   /** The buyer's kept rewards and gifts sent to their number. */
@@ -396,7 +494,7 @@ export class RewardsService {
     const rows: MineRow[] = await this.dataSource.query(
       `SELECT g.id, g.choice, g."expiresAt", g."createdAt", g."bookingId", g.message,
               r.name, r."rewardType", r."rewardValue", r."rewardProductType",
-              c.code, c."usageCount", u.name AS "senderName",
+              c.code, c."usageCount", u.name AS "senderName", g."walletAmount",
               (g.choice = 'gift') AS received,
               EXISTS (SELECT 1 FROM tickets t
                 WHERE t."bookingId" = g."bookingId" AND t.status = 'used') AS "ticketUsed"
@@ -418,9 +516,11 @@ export class RewardsService {
       message: r.received ? r.message : null,
       code: r.code,
       bookingId: r.bookingId,
-      used: Number(r.usageCount) > 0 || r.ticketUsed,
+      walletAmount: r.walletAmount != null ? Number(r.walletAmount) : null,
+      // Wallet credit is already in the balance: nothing left to use or expire.
+      used: r.walletAmount != null || Number(r.usageCount) > 0 || r.ticketUsed,
       expiresAt: r.expiresAt,
-      expired: new Date(r.expiresAt) < new Date(),
+      expired: r.walletAmount == null && new Date(r.expiresAt) < new Date(),
     }));
   }
 
@@ -463,6 +563,7 @@ export class RewardsService {
         .getRepository(Payment)
         .findOne({ where: { id: paymentId } });
       if (!payment || payment.status !== PaymentStatus.COMPLETED) return null;
+      await this.grantReferralGoals(payment);
       if (await this.grants.exists({ where: { paymentId } })) return null;
       const ctx = await this.contextFor(payment);
       if (!ctx?.userId || !ctx.branchId) return null;
@@ -476,8 +577,8 @@ export class RewardsService {
       if (!rule) return null;
       return await this.grant(
         rule,
-        payment,
-        ctx,
+        payment.id,
+        { ...ctx, paid: Number(payment.amount) },
         payment.metadata?.reward as Partial<RewardChoiceDto> | undefined,
       );
     } catch (e) {
@@ -488,78 +589,255 @@ export class RewardsService {
     }
   }
 
+  /** Live referral goals and the new customers this user has brought for each. */
+  private async goalsOf(userId: string) {
+    const now = new Date();
+    const rules = (
+      await this.rules.find({
+        where: { isActive: true, conditionProductType: 'referral' },
+        order: { conditionQuantity: 'ASC' },
+      })
+    ).filter(
+      (r) =>
+        (!r.startsAt || new Date(r.startsAt) <= now) &&
+        (!r.endsAt || new Date(r.endsAt) >= now),
+    );
+    if (!rules.length) return [];
+    // One earning per invited customer, made at their first payment. Those who
+    // had already bought before entering the code are not new customers.
+    const brought = await this.dataSource.query<
+      { createdAt: Date; amount: string | null }[]
+    >(
+      `SELECT e."createdAt", p.amount
+         FROM referral_earnings e
+         JOIN referral_attributions a ON a."refereeId" = e."refereeId"
+         LEFT JOIN payments p ON p.id = e."sourcePaymentId"
+        WHERE e."referrerId" = $1
+          AND NOT EXISTS (
+            SELECT 1 FROM payments o
+              LEFT JOIN bookings b ON b.id = o."bookingId"
+              LEFT JOIN event_requests er ON er.id = o."eventRequestId"
+              LEFT JOIN school_trip_requests t ON t.id = o."tripRequestId"
+              LEFT JOIN offer_bookings ob ON ob.id = o."offerBookingId"
+              LEFT JOIN subscription_purchases s ON s.id = o."subscriptionPurchaseId"
+              LEFT JOIN gift_orders g ON g.id = o."giftOrderId"
+             WHERE o.status IN ('completed', 'refunded', 'partially_refunded')
+               AND o."createdAt" < a."createdAt"
+               AND e."refereeId" IN (b."userId", er."requesterId", t."requesterId",
+                                     ob."userId", s."userId", g."senderUserId"))`,
+      [userId],
+    );
+    return Promise.all(
+      rules.map(async (rule) => {
+        // A new rule does not pay for customers brought before it started.
+        const since = new Date(rule.startsAt ?? rule.createdAt);
+        return {
+          rule,
+          count: brought.filter(
+            (x) =>
+              new Date(x.createdAt) >= since &&
+              Number(x.amount ?? 0) >= Number(rule.minAmount ?? 0),
+          ).length,
+          earned: await this.grants.count({
+            where: { ruleId: rule.id, userId },
+          }),
+        };
+      }),
+    );
+  }
+
+  /** Referral goals as the invite page shows them. */
+  async referralGoals(userId: string) {
+    const out: {
+      id: string;
+      description: string;
+      goal: number;
+      count: number;
+      earned: number;
+    }[] = [];
+    for (const { rule, count, earned } of await this.goalsOf(userId)) {
+      const closed =
+        (rule.perCustomerLimit != null && earned >= rule.perCustomerLimit) ||
+        (await this.isFull(rule, userId));
+      if (closed && !earned) continue;
+      const goal = rule.conditionQuantity;
+      out.push({
+        id: rule.id,
+        description: ruleDescription(rule),
+        goal,
+        // Progress towards the next reward; full once no more can be earned.
+        count: closed ? goal : Math.min(goal, count - earned * goal),
+        earned,
+      });
+    }
+    return out;
+  }
+
+  /** After an invited customer's first payment: rewards the inviter at every Nth one. */
+  private async grantReferralGoals(payment: Payment): Promise<void> {
+    try {
+      const [earning] = await this.dataSource.query<{ referrerId: string }[]>(
+        `SELECT "referrerId" FROM referral_earnings WHERE "sourcePaymentId" = $1 LIMIT 1`,
+        [payment.id],
+      );
+      if (!earning) return;
+      const userId = earning.referrerId;
+      const purchase = await this.contextFor(payment);
+      for (const { rule, count, earned } of await this.goalsOf(userId)) {
+        if (count < (earned + 1) * rule.conditionQuantity) continue;
+        if (rule.perCustomerLimit != null && earned >= rule.perCustomerLimit)
+          continue;
+        // A free ticket needs a hall: the rule's own, else where the friend bought.
+        const branchId = rule.branchIds?.[0] ?? purchase?.branchId ?? '';
+        const ticket =
+          rule.rewardType === 'free' && rule.rewardProductType === 'ticket';
+        if (ticket && !branchId) continue;
+        try {
+          const grant = await this.grant(
+            rule,
+            goalKey(rule.id, userId, earned + 1),
+            { userId, branchId, paid: 0 },
+          );
+          if (grant?.couponId) await this.notifyCoupon(rule, grant);
+        } catch (e) {
+          this.logger.error(`Referral goal ${rule.id} failed: ${String(e)}`);
+        }
+      }
+    } catch (e) {
+      this.logger.error(
+        `Referral goals failed for payment ${payment.id}: ${String(e)}`,
+      );
+    }
+  }
+
+  /** The inviter is not at checkout, so tell them their discount is ready. */
+  private async notifyCoupon(rule: RewardRule, grant: RewardGrant) {
+    const coupon = await this.dataSource.getRepository(Coupon).findOne({
+      where: { id: grant.couponId! },
+      select: ['id', 'code'],
+    });
+    await this.notifications.enqueue({
+      type: 'CAMPAIGN_DISCOUNT',
+      to: { userId: grant.userId },
+      data: {
+        discount: campaignDiscountLabel({
+          discountType: rule.rewardType === 'fixed' ? 'fixed' : 'percentage',
+          discountValue:
+            rule.rewardType === 'free' ? 100 : Number(rule.rewardValue),
+        }),
+        code: coupon?.code,
+      },
+      channels: ['push'],
+    });
+  }
+
+  /** Saves the grant; null when the payment already has one or "first N" is full. */
+  private async claim(
+    rule: RewardRule,
+    draft: RewardGrant,
+  ): Promise<RewardGrant | null> {
+    try {
+      if (rule.totalLimit == null) return await this.grants.save(draft);
+      return await this.dataSource.transaction(async (m) => {
+        // One at a time per rule, so two payments cannot both take the last place.
+        await m.query(`SELECT 1 FROM reward_rules WHERE id = $1 FOR UPDATE`, [
+          rule.id,
+        ]);
+        if (await this.isFull(rule, draft.userId, m)) return null;
+        return m.save(draft);
+      });
+    } catch (e) {
+      if ((e as { code?: string })?.code === '23505') return null;
+      throw e;
+    }
+  }
+
   private async grant(
     rule: RewardRule,
-    payment: Payment,
-    ctx: RewardContext & { userId: string },
+    paymentId: string,
+    ctx: { userId: string; branchId: string; paid: number },
     wish?: Partial<RewardChoiceDto>,
   ): Promise<RewardGrant | null> {
-    const giftPhone =
+    const credit = isWallet(rule) ? walletCredit(rule, ctx.paid) : 0;
+    if (isWallet(rule) && credit <= 0) return null;
+    let giftPhone =
       wish?.choice === 'gift' && wish.phone ? toSaudiE164(wish.phone) : null;
+    if (
+      rule.giftNewUsersOnly &&
+      giftPhone &&
+      (await this.accountOf(hashCouponPhone(giftPhone)))
+    )
+      giftPhone = null;
+    // "Only by gifting a new user": without one there is nothing to keep.
+    if (rule.giftNewUsersOnly && rule.beneficiary === 'gift' && !giftPhone)
+      return null;
     // A gift needs a valid number and a rule that allows gifting; else the buyer keeps it.
     const choice: RewardChoice =
       giftPhone && rule.beneficiary !== 'self' ? 'gift' : 'keep';
     const expiresAt = new Date(Date.now() + rule.validityDays * 86_400_000);
 
     // Claim the payment first: the unique paymentId stops a concurrent webhook/confirm.
-    let grant: RewardGrant;
-    try {
-      grant = await this.grants.save(
-        this.grants.create({
-          ruleId: rule.id,
-          paymentId: payment.id,
-          userId: ctx.userId,
-          choice,
-          recipientName:
-            choice === 'gift' ? oneLine(wish?.name ?? '') || null : null,
-          recipientPhoneHash: giftPhone ? hashCouponPhone(giftPhone) : null,
-          recipientPhoneMasked: giftPhone
-            ? `${giftPhone.slice(0, 5)}•••${giftPhone.slice(-4)}`
-            : null,
-          message:
-            choice === 'gift' ? oneLine(wish?.message ?? '') || null : null,
-          expiresAt,
-        }),
-      );
-    } catch (e) {
-      if ((e as { code?: string })?.code === '23505') return null;
-      throw e;
-    }
+    const grant = await this.claim(
+      rule,
+      this.grants.create({
+        ruleId: rule.id,
+        paymentId,
+        userId: ctx.userId,
+        choice,
+        recipientName:
+          choice === 'gift' ? oneLine(wish?.name ?? '') || null : null,
+        recipientPhoneHash: giftPhone ? hashCouponPhone(giftPhone) : null,
+        recipientPhoneMasked: giftPhone
+          ? `${giftPhone.slice(0, 5)}•••${giftPhone.slice(-4)}`
+          : null,
+        message:
+          choice === 'gift' ? oneLine(wish?.message ?? '') || null : null,
+        expiresAt,
+      }),
+    );
+    if (!grant) return null;
 
     let qrToken: string | null = null;
     try {
-      if (rule.rewardType === 'free' && rule.rewardProductType === 'ticket') {
+      if (isWallet(rule)) {
+        grant.walletAmount = credit;
+        await this.wallet.creditWallet(ctx.userId, credit, {
+          // Same payment, same reference: a retry never credits twice.
+          reference: `reward:${paymentId}`,
+          method: 'reward',
+          metadata: { source: 'reward', ruleId: rule.id, reason: rule.name },
+        });
+      } else if (
+        rule.rewardType === 'free' &&
+        rule.rewardProductType === 'ticket'
+      ) {
         // A number without an account: an admin holds the ticket until it signs in
         // (CampaignsService.linkPhone), and the WhatsApp QR works meanwhile.
         const recipientId = grant.recipientPhoneHash
-          ? ((
-              await accountsByPhoneHash(
-                this.dataSource.getRepository(User),
-                this.encryption,
-              )
-            ).get(grant.recipientPhoneHash) ?? null)
+          ? await this.accountOf(grant.recipientPhoneHash)
           : null;
         const holder =
           choice === 'keep'
             ? ctx.userId
             : (recipientId ?? rule.createdBy ?? ctx.userId);
-        const { booking, tickets } = await this.bookings.createFreeTicketForAdmin(
-          rule.createdBy ?? ctx.userId,
-          {
-            userId: holder,
-            branchId: ctx.branchId,
-            durationHours: rule.ticketHours ?? 2,
-            persons: 1,
-            notes: `مكافأة: ${rule.name}`,
-          },
-          {
-            notify: choice === 'keep' || !!recipientId,
-            metadata: {
-              rewardGrantId: grant.id,
-              expiresAt: expiresAt.toISOString(),
+        const { booking, tickets } =
+          await this.bookings.createFreeTicketForAdmin(
+            rule.createdBy ?? ctx.userId,
+            {
+              userId: holder,
+              branchId: ctx.branchId,
+              durationHours: rule.ticketHours ?? 2,
+              persons: 1,
+              notes: `مكافأة: ${rule.name}`,
             },
-          },
-        );
+            {
+              notify: choice === 'keep' || !!recipientId,
+              metadata: {
+                rewardGrantId: grant.id,
+                expiresAt: expiresAt.toISOString(),
+              },
+            },
+          );
         grant.bookingId = booking.id;
         if (choice === 'gift') {
           qrToken = randomBytes(18).toString('base64url');
@@ -585,7 +863,26 @@ export class RewardsService {
 
     if (choice === 'gift')
       await this.sendGift(rule, grant, ctx.userId, giftPhone!, qrToken);
+    if (grant.walletAmount != null) await this.notifyWallet(grant);
     return grant;
+  }
+
+  private async notifyWallet(grant: RewardGrant) {
+    try {
+      const { balance } = await this.wallet.getWalletBalance(grant.userId);
+      await this.notifications.enqueue({
+        type: 'WALLET_REWARD_CREDITED',
+        to: { userId: grant.userId },
+        data: {
+          amount: Number(grant.walletAmount),
+          currency: 'SAR',
+          balance: Number(balance),
+        },
+        channels: ['push'],
+      });
+    } catch (e) {
+      this.logger.warn(`Wallet reward notification failed: ${String(e)}`);
+    }
   }
 
   /** One-use coupon: personal (audience=user) or tied to the gift number (phone_list). */

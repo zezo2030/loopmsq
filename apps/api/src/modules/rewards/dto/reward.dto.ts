@@ -23,6 +23,7 @@ import {
 } from '../../../database/entities/reward-rule.entity';
 import type {
   RewardBeneficiary,
+  RewardConditionType,
   RewardType,
 } from '../../../database/entities/reward-rule.entity';
 
@@ -40,8 +41,8 @@ export class CreateRewardRuleDto {
   @IsUUID('4', { each: true })
   branchIds?: string[] | null;
 
-  @IsIn(COUPON_PRODUCT_TYPES)
-  conditionProductType: CouponProductType;
+  @IsIn([...COUPON_PRODUCT_TYPES, 'referral'])
+  conditionProductType: RewardConditionType;
 
   @IsOptional()
   @IsUUID()
@@ -92,6 +93,15 @@ export class CreateRewardRuleDto {
   perCustomerLimit?: number | null;
 
   @IsOptional()
+  @IsInt()
+  @Min(1)
+  totalLimit?: number | null;
+
+  @IsOptional()
+  @IsBoolean()
+  giftNewUsersOnly?: boolean;
+
+  @IsOptional()
   @IsDateString()
   startsAt?: string | null;
 
@@ -126,6 +136,12 @@ export class RewardPreviewDto {
   @IsNumber()
   @Min(0)
   amount: number;
+
+  /** The typed gift number, checked when the rule only allows new users. */
+  @IsOptional()
+  @IsString()
+  @IsSaudiPhone()
+  giftPhone?: string;
 }
 
 /** Public lookup of the rules shown on a branch or product page. */

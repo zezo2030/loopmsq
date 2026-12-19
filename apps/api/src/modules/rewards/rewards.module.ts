@@ -7,6 +7,7 @@ import {
 import { EncryptionService } from '../../utils/encryption.util';
 import { BookingsModule } from '../bookings/bookings.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { WalletModule } from '../wallet/wallet.module';
 import {
   RewardsAdminController,
   RewardsController,
@@ -17,6 +18,7 @@ import { RewardsService } from './rewards.service';
   imports: [
     TypeOrmModule.forFeature([RewardRule, RewardGrant]),
     BookingsModule,
+    WalletModule,
     forwardRef(() => NotificationsModule),
   ],
   controllers: [RewardsAdminController, RewardsController],

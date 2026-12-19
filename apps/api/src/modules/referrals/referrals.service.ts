@@ -140,8 +140,8 @@ export class ReferralsService {
     try {
       const rule = await this.loyalty.getActiveRule();
       const rewardPoints = Number(rule.referralRewardPoints) || 0;
-      if (rewardPoints <= 0) return;
 
+      // Recorded even without points: referral goals (RewardsService) count these.
       const outcome = await this.dataSource.transaction(async (manager) => {
         const attrRepo = manager.getRepository(ReferralAttribution);
         const earnRepo = manager.getRepository(ReferralEarning);
@@ -168,7 +168,7 @@ export class ReferralsService {
         return { referrerId: attr.referrerId };
       });
 
-      if (!outcome) return;
+      if (!outcome || rewardPoints <= 0) return;
 
       // Credit loyalty points + notify outside the attribution transaction.
       const result = await this.loyalty.adjustWallet(outcome.referrerId, {

@@ -175,7 +175,7 @@ export class WalletService {
     userId: string,
     amount: number,
     reference: string,
-    method: PaymentMethod,
+    method: PaymentMethod | 'reward',
     metadata: Record<string, unknown>,
   ) {
     const amt = Number(amount);
@@ -259,7 +259,7 @@ export class WalletService {
     amount: number,
     link: {
       reference: string;
-      method?: PaymentMethod;
+      method?: PaymentMethod | 'reward';
       metadata?: Record<string, unknown>;
     },
     manager?: EntityManager,

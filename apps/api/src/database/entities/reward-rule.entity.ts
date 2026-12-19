@@ -8,11 +8,20 @@ import {
 } from 'typeorm';
 import type { CouponProductType } from './coupon.entity';
 
-export const REWARD_TYPES = ['free', 'percentage', 'fixed'] as const;
+export const REWARD_TYPES = [
+  'free',
+  'percentage',
+  'fixed',
+  // Credit in the buyer's wallet: a % of what was paid, or a fixed amount.
+  'wallet_percentage',
+  'wallet_fixed',
+] as const;
 export type RewardType = (typeof REWARD_TYPES)[number];
 export const REWARD_BENEFICIARIES = ['self', 'gift', 'both'] as const;
 export type RewardBeneficiary = (typeof REWARD_BENEFICIARIES)[number];
 export type RewardChoice = 'keep' | 'gift';
+/** 'referral': N new customers brought by the user, instead of N products bought. */
+export type RewardConditionType = CouponProductType | 'referral';
 
 /** "Buy `conditionQuantity` of a product, get a reward" (one per payment). */
 @Entity('reward_rules')
@@ -31,7 +40,7 @@ export class RewardRule {
   branchIds: string[] | null;
 
   @Column({ type: 'varchar', length: 20 })
-  conditionProductType: CouponProductType;
+  conditionProductType: RewardConditionType;
 
   @Column({ type: 'uuid', nullable: true })
   conditionProductId: string | null;
@@ -69,6 +78,14 @@ export class RewardRule {
   @Column({ type: 'int', nullable: true })
   perCustomerLimit: number | null;
 
+  // "First N people": how many different customers may earn it.
+  @Column({ type: 'int', nullable: true })
+  totalLimit: number | null;
+
+  // Giftable only to a number that has no account yet.
+  @Column({ type: 'boolean', default: false })
+  giftNewUsersOnly: boolean;
+
   @Column({ type: 'timestamp', nullable: true })
   startsAt: Date | null;
 
@@ -98,6 +115,8 @@ export class RewardGrant {
   @Column({ type: 'uuid' })
   ruleId: string;
 
+  // The payment that earned it; a referral goal has none and uses a key
+  // derived from rule, customer and goal number (see goalKey).
   @Index('UQ_reward_grants_payment', { unique: true })
   @Column({ type: 'uuid' })
   paymentId: string;
@@ -127,6 +146,10 @@ export class RewardGrant {
 
   @Column({ type: 'uuid', nullable: true })
   bookingId: string | null;
+
+  // Credited to the buyer's wallet (wallet rewards).
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  walletAmount: number | null;
 
   // Gifted free ticket: the hall ticket, the sha256 of its /t/<token> link and
   // QR, and the recipient's account once the number has one.

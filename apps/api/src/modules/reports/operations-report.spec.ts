@@ -3,6 +3,7 @@ import {
   paymentState,
   summarizeCustomers,
   summarizeEvents,
+  summarizeTickets,
 } from './operations-report';
 
 describe('operations report', () => {
@@ -87,5 +88,21 @@ describe('operations report', () => {
       { key: 'a', count: 2 },
       { key: 'b', count: 1 },
     ]);
+  });
+});
+
+describe('summarizeTickets', () => {
+  it('splits by type and state, with the share used', () => {
+    const { byKind, total } = summarizeTickets([
+      { kind: 'ticket', state: 'used', count: 3 },
+      { kind: 'ticket', state: 'unused', count: '1' },
+      { kind: 'offer', state: 'expired', count: 2 },
+    ]);
+    expect(byKind.map((k) => [k.kind, k.issued, k.usedRate])).toEqual([
+      ['ticket', 4, 75],
+      ['offer', 2, 0],
+    ]);
+    expect(total).toMatchObject({ issued: 6, used: 3, unused: 1, expired: 2 });
+    expect(summarizeTickets([]).total.usedRate).toBe(0);
   });
 });

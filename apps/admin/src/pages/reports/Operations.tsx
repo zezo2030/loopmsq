@@ -12,11 +12,13 @@ type Section = ReportSection<R>
 type Capped = { rows: R[]; rowsTruncated: boolean }
 type Data = Record<string, unknown> & Partial<Capped>
 
-const TABS = ['customers', 'subscriptions', 'events', 'offers', 'gifts'] as const
+const TABS = ['customers', 'subscriptions', 'events', 'offers', 'gifts', 'tickets', 'visits'] as const
 type Tab = (typeof TABS)[number]
 const KINDS: Partial<Record<Tab, string[]>> = {
   events: ['event', 'trip'],
   offers: ['regular', 'welcome', 'campaign', 'reward'],
+  tickets: ['ticket', 'offer', 'event', 'trip', 'free'],
+  visits: ['ticket', 'offer', 'subscription', 'event', 'trip', 'free'],
 }
 
 const METHODS = ['apple_pay', 'mada', 'credit_card', 'debit_card', 'samsung_pay', 'wallet', 'cash', 'bank_transfer', 'other']
@@ -28,6 +30,7 @@ const STATUSES: Partial<Record<Tab, { prefix: string; values: string[] }>> = {
     prefix: 'ops.req_status',
     values: ['submitted', 'pending', 'under_review', 'quoted', 'invoiced', 'approved', 'deposit_paid', 'paid', 'confirmed', 'completed', 'rejected', 'cancelled'],
   },
+  tickets: { prefix: 'ops.tk', values: ['used', 'unused', 'expired', 'cancelled'] },
   gifts: { prefix: 'ops.gift_status', values: ['pending_claim', 'claimed', 'expired', 'cancelled', 'refunded'] },
 }
 
@@ -242,6 +245,73 @@ function sectionsFor(tab: Tab, d: Data, t: TFunction): Section[] {
           col('sales', t('ops.of.package_sales'), (r) => num(r.sales), true),
         ],
         rows: products,
+      },
+    ]
+  }
+  if (tab === 'tickets') {
+    const s = d.total as R
+    const states = [
+      col('issued', t('ops.tk.issued'), (r) => r.issued),
+      col('used', t('ops.tk.used'), (r) => r.used),
+      col('unused', t('ops.tk.unused'), (r) => r.unused),
+      col('expired', t('ops.tk.expired'), (r) => r.expired),
+      col('cancelled', t('ops.tk.cancelled'), (r) => r.cancelled),
+      col('rate', t('ops.tk.used_rate'), (r) => `${r.usedRate}%`),
+    ]
+    return [
+      summary(t, [
+        ['ops.tk.issued', s.issued],
+        ['ops.tk.used', s.used],
+        ['ops.tk.unused', s.unused],
+        ['ops.tk.expired', s.expired],
+        ['ops.tk.cancelled', s.cancelled],
+        ['ops.tk.used_rate', `${s.usedRate}%`],
+      ]),
+      {
+        key: 'kinds',
+        title: t('ops.ev.by_kind'),
+        cols: [col('kind', t('ops.type'), (r) => (r.kind === 'total' ? t('fin.total') : t(`ops.kind.${r.kind}`))), ...states],
+        rows: [...(d.byKind as R[]), s],
+      },
+      {
+        key: 'details',
+        title: t('fin.details'),
+        cols: [
+          col('createdAt', t('ops.tk.issued_at'), (r) => dateTime(r.createdAt)),
+          col('kind', t('ops.type'), (r) => t(`ops.kind.${r.kind}`)),
+          col('title', t('ops.ev.title'), (r) => r.title),
+          col('customer', t('ops.customer'), (r) => r.customer),
+          branch,
+          col('persons', t('ops.ev.persons'), (r) => r.persons),
+          col('state', t('fin.status'), (r) => t(`ops.tk.${r.state}`)),
+          col('scannedAt', t('ops.tk.used_at'), (r) => dateTime(r.scannedAt)),
+        ],
+        rows: d.rows ?? [],
+      },
+    ]
+  }
+  if (tab === 'visits') {
+    const s = d.summary as R
+    return [
+      summary(t, [
+        ['ops.customers', s.customers],
+        ['ops.vs.visits', s.visits],
+        ['ops.vs.avg', s.avgVisits],
+        ['ops.vs.repeat', s.repeat],
+      ]),
+      {
+        key: 'top',
+        title: t('ops.vs.top'),
+        cols: [
+          col('name', t('ops.customer'), (r) => r.name),
+          col('phone', t('ops.phone'), (r) => r.phone),
+          branch,
+          col('visits', t('ops.vs.visits'), (r) => r.visits),
+          col('scans', t('ops.vs.scans'), (r) => r.scans),
+          col('first', t('ops.vs.first'), (r) => date(r.firstVisit)),
+          col('last', t('ops.vs.last'), (r) => date(r.lastVisit)),
+        ],
+        rows: d.rows ?? [],
       },
     ]
   }
@@ -491,6 +561,8 @@ export default function OperationsReport({ branchMode = false }: { branchMode?: 
       <Tabs activeKey={tab} onChange={changeTab} items={TABS.map((k) => ({ key: k, label: t(`ops.tab.${k}`) }))} />
       {tab === 'events' && <Alert style={{ marginBottom: 16 }} type="info" showIcon message={t('ops.ev.note')} />}
       {tab === 'subscriptions' && <Alert style={{ marginBottom: 16 }} type="info" showIcon message={t('ops.sub.note')} />}
+      {tab === 'tickets' && <Alert style={{ marginBottom: 16 }} type="info" showIcon message={t('ops.tk.note')} />}
+      {tab === 'visits' && <Alert style={{ marginBottom: 16 }} type="info" showIcon message={t('ops.vs.note')} />}
       {truncated && <Alert style={{ marginBottom: 16 }} type="info" message={t('fin.rows_truncated')} />}
       <Row gutter={[16, 16]}>
         {(secs[0]?.rows ?? []).map((r) => (
@@ -514,7 +586,7 @@ export default function OperationsReport({ branchMode = false }: { branchMode?: 
             dataSource={sec.rows}
             pagination={sec.rows.length > 20 ? { pageSize: 20 } : false}
             scroll={{ x: true }}
-            onRow={(r) => (tab === 'customers' && r.userId ? { onClick: () => setCustomerId(String(r.userId)), style: { cursor: 'pointer' } } : {})}
+            onRow={(r) => ((tab === 'customers' || tab === 'visits') && r.userId ? { onClick: () => setCustomerId(String(r.userId)), style: { cursor: 'pointer' } } : {})}
             columns={sec.cols.map((c) => ({ key: c.key, title: c.title, render: (_: unknown, r: R) => cell(c, r) }))}
           />
         </Card>

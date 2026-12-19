@@ -82,6 +82,14 @@ export class RewardsController {
     return this.service.preview(user.id, dto);
   }
 
+  /** Referral goals with how many new customers this user has brought so far. */
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard('jwt'))
+  @Get('referral-goals')
+  referralGoals(@CurrentUser() user: { id: string }) {
+    return this.service.referralGoals(user.id);
+  }
+
   /** The rewards wallet: kept rewards and gifts received on this number. */
   @ApiBearerAuth()
   @UseGuards(AuthGuard('jwt'))

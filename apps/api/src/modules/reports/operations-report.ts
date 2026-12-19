@@ -91,6 +91,39 @@ function emptyEvents(kind: string) {
   };
 }
 
+export type TicketState = 'used' | 'unused' | 'expired' | 'cancelled';
+export type TicketCount = {
+  kind: string;
+  state: TicketState;
+  count: number | string;
+};
+
+/** Tickets per type and state, with a total row last. */
+export function summarizeTickets(rows: TicketCount[]) {
+  const empty = (kind: string) => ({
+    kind,
+    issued: 0,
+    used: 0,
+    unused: 0,
+    expired: 0,
+    cancelled: 0,
+    usedRate: 0,
+  });
+  const by = new Map<string, ReturnType<typeof empty>>();
+  const total = empty('total');
+  for (const r of rows) {
+    if (!by.has(r.kind)) by.set(r.kind, empty(r.kind));
+    for (const t of [by.get(r.kind)!, total]) {
+      t.issued += num(r.count);
+      t[r.state] += num(r.count);
+    }
+  }
+  for (const t of [...by.values(), total]) {
+    t.usedRate = t.issued ? Math.round((t.used / t.issued) * 1000) / 10 : 0;
+  }
+  return { byKind: [...by.values()], total };
+}
+
 /** Counts rows per key, in first-seen order. */
 export function countBy<T>(rows: T[], key: (r: T) => string) {
   const m = new Map<string, number>();
